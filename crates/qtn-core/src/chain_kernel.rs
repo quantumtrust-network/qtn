@@ -4711,6 +4711,38 @@ impl QuantumTrustChain {
         }
     }
 
+    /// Proposal and replay must share the same rollback boundary. Threshold
+    /// commands and orders only append to the journal before stage 1.
+    fn with_simplex_ops<T>(
+        &mut self,
+        ops: Vec<SystemOp>,
+        dirty: &mut DirtyStateTracker,
+        execute: impl FnOnce(&mut Self, &mut DirtyStateTracker) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let len = self.pending_system_ops.len();
+        let undo = ops
+            .iter()
+            .any(|op| {
+                !matches!(
+                    op,
+                    SystemOp::Threshold { .. } | SystemOp::EnqueueGatewayOrder { .. }
+                )
+            })
+            .then(|| LedgerUndo::capture(self));
+        let result = ops
+            .into_iter()
+            .try_for_each(|op| self.apply_system_op_tracked(op, Some(dirty)))
+            .and_then(|_| execute(self, dirty));
+        if result.is_err() {
+            if let Some(undo) = undo {
+                undo.restore(self);
+            } else {
+                self.pending_system_ops.truncate(len);
+            }
+        }
+        result
+    }
+
     /// Restores ledger state from a persisted `ChainLedgerSnapshot` and verifies SMT-CT & Gas invariants.
     pub fn restore_ledger_snapshot(&mut self, snap: ChainLedgerSnapshot) -> Result<(), String> {
         self.restore_ledger_snapshot_inner(snap, None)
@@ -5192,6 +5224,11 @@ impl QuantumTrustChain {
                 );
             }
         }
+        if anchor.vetkd_mpk != self.vetkd_mpk {
+            return Err(
+                "corrupt QtnStateDb: threshold accounting master key differs from genesis".into(),
+            );
+        }
         let mut global_opt: Option<GlobalEconomicsState> = None;
         let mut accounts: Vec<PasskeyAccountState> = Vec::new();
         let mut delegations: Vec<(AccountId, AccountId, u64)> = Vec::new();
@@ -5356,7 +5393,6 @@ impl QuantumTrustChain {
         self.ica_ski = anchor.ica_ski.into_array();
         self.root_cert_der = anchor.root_cert_der.to_vec();
         self.ica_cert_der = anchor.ica_cert_der.to_vec();
-        self.vetkd_mpk = anchor.vetkd_mpk.clone();
         Ok(())
     }
 
@@ -5509,21 +5545,15 @@ impl QuantumTrustChain {
             .map_err(|e| format!("SIMPLEX_CLOCK: {e}"))?;
         let pre_existing_sysops = self.pending_system_ops.len();
         let mut dirty = DirtyStateTracker::default();
-        for op in system_ops {
-            if let Err(e) = self.apply_system_op_tracked(op, Some(&mut dirty)) {
-                self.pending_system_ops.truncate(pre_existing_sysops);
-                return Err(e);
-            }
-        }
-        let seal_inputs = self
-            .execute_tx_block_stage123(
+        let seal_inputs = self.with_simplex_ops(system_ops, &mut dirty, |chain, dirty| {
+            chain.execute_tx_block_stage123(
                 proposer_account,
                 candidate_txs,
                 None,
                 Some((height, timestamp_unix_ms, block_entropy, view_round)),
-                Some(&mut dirty),
+                Some(dirty),
             )
-            .inspect_err(|_| self.pending_system_ops.truncate(pre_existing_sysops))?;
+        })?;
         let drained_ops = std::mem::take(&mut self.pending_system_ops);
         for idx in 0..pre_existing_sysops {
             dirty.pending_sysop_indices.insert(idx as u64);
@@ -5583,24 +5613,25 @@ impl QuantumTrustChain {
             );
         }
         if blk.gateway_fee.is_some() {
-            return Err("SIMPLEX_REPLAY: Simplex consensus blocks do not carry standalone gateway_fee".into());
+            return Err(
+                "SIMPLEX_REPLAY: Simplex consensus blocks do not carry standalone gateway_fee"
+                    .into(),
+            );
         }
         let mut dirty = DirtyStateTracker::default();
-        for op in &blk.system_ops[done..] {
-            if let Err(e) = self.apply_system_op_tracked(op.clone(), Some(&mut dirty)) {
-                self.pending_system_ops.truncate(done);
-                return Err(e);
-            }
-        }
-        let seal_inputs = self
-            .execute_tx_block_stage123(
-                blk.pos_seal.proposer_account,
-                blk.txs.clone(),
-                Some(blk),
-                None,
-                Some(&mut dirty),
-            )
-            .inspect_err(|_| self.pending_system_ops.truncate(done))?;
+        let seal_inputs = self.with_simplex_ops(
+            blk.system_ops[done..].to_vec(),
+            &mut dirty,
+            |chain, dirty| {
+                chain.execute_tx_block_stage123(
+                    blk.pos_seal.proposer_account,
+                    blk.txs.clone(),
+                    Some(blk),
+                    None,
+                    Some(dirty),
+                )
+            },
+        )?;
         let drained_ops = std::mem::take(&mut self.pending_system_ops);
         for idx in 0..done {
             dirty.pending_sysop_indices.insert(idx as u64);
@@ -6464,6 +6495,9 @@ impl QuantumTrustChain {
                     }
                     if !state.members.values().any(|&a| a == tx.sender)
                         || !staged_l2_signers.get(&tx.sender).is_some_and(|r| r.active)
+                        || staged_accounts
+                            .get(&tx.sender)
+                            .is_none_or(|a| a.locked_bond_uqtn < MIN_L2_SIGNER_BOND_UQTN)
                     {
                         return Err(
                             "UNAUTHORIZED_ROTATION: caller is not an active member of this committee"
@@ -6483,9 +6517,14 @@ impl QuantumTrustChain {
                             .unwrap_or(0)
                             .checked_add(1)
                             .ok_or("rotation sequence overflow")?;
+                        let eligible = stake_checked_members(
+                            state.members.values().chain(target_members.values()),
+                            &staged_l2_signers,
+                            &staged_accounts,
+                        );
                         let r = crate::threshold::Roster {
                             state,
-                            registrations: &staged_l2_signers,
+                            registrations: &eligible,
                         };
                         rotation_id = Some(c.verify(
                             &self.chain_id,
@@ -6548,6 +6587,9 @@ impl QuantumTrustChain {
                         .ok_or("UNKNOWN_RESHARE_DEALER")?;
                     if *expected_acct != tx.sender
                         || !staged_l2_signers.get(&tx.sender).is_some_and(|r| r.active)
+                        || staged_accounts
+                            .get(&tx.sender)
+                            .is_none_or(|a| a.locked_bond_uqtn < MIN_L2_SIGNER_BOND_UQTN)
                     {
                         return Err("UNAUTHORIZED_DEALER: sender does not own dealer_id".into());
                     }
@@ -8179,25 +8221,19 @@ impl QuantumTrustChain {
                         e.close()?;
                     }
                     if let Some(action) = cmd {
-                        if let Some(state) = committee {
-                            let voters = state
-                                .members
-                                .values()
-                                .filter(|id| {
-                                    staged_l2_signers.get(id).is_some_and(|s| s.active)
-                                        && staged_accounts.get(id).is_some_and(|a| {
-                                            a.locked_bond_uqtn >= MIN_L2_SIGNER_BOND_UQTN
-                                        })
-                                })
-                                .count();
-                            if voters < state.threshold {
-                                return Err("insufficient eligible signers".into());
-                            }
-                        }
+                        let state = committee.ok_or("committee not active")?;
+                        let eligible = stake_checked_members(
+                            state.members.values(),
+                            &staged_l2_signers,
+                            &staged_accounts,
+                        );
                         let roster = Roster {
-                            state: committee.ok_or("committee not active")?,
-                            registrations: &staged_l2_signers,
+                            state,
+                            registrations: &eligible,
                         };
+                        if eligible.values().filter(|r| r.active).count() < state.threshold {
+                            return Err("insufficient eligible signers".into());
+                        }
                         if let Some(rec) = e.advance(
                             new_height,
                             &call,
@@ -8244,7 +8280,11 @@ impl QuantumTrustChain {
                                 rec
                             };
                             result = Some(Ok(rec));
-                        } else if e.current().is_some() {
+                        } else if e.current().is_some()
+                            && !matches!(action, Action::LockSigningBatch { .. })
+                        {
+                            // A lock authenticates the same batch as its allocation.
+                            // It must not create a second, later-expiring fraud anchor.
                             let members =
                                 Record::committee(new_height, roster.state, &staged_l2_signers)?;
                             let roster = members.id;
@@ -9024,6 +9064,24 @@ pub struct GatewayOperation {
     pub ops: Vec<SystemOp>,
     /// Seal at exactly this height (certificates embed SMT proofs built for it).
     pub at_height: Option<u64>,
+}
+
+/// Keep the complete public roster for hashing and replay. Only current
+/// authority is reduced when a member starts unbonding or loses stake.
+fn stake_checked_members<'a>(
+    members: impl Iterator<Item = &'a AccountId>,
+    regs: &BTreeMap<AccountId, L2SignerRegistration>,
+    accounts: &BTreeMap<AccountId, PasskeyAccountState>,
+) -> BTreeMap<AccountId, L2SignerRegistration> {
+    members
+        .filter_map(|id| {
+            let mut r = regs.get(id)?.clone();
+            r.active &= accounts
+                .get(id)
+                .is_some_and(|a| a.locked_bond_uqtn >= MIN_L2_SIGNER_BOND_UQTN);
+            Some((*id, r))
+        })
+        .collect()
 }
 
 /// Undo log for [`QuantumTrustChain::settle_gateway_operation`]: everything a system operation

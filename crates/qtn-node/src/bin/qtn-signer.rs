@@ -543,6 +543,7 @@ fn main() {
                 &passphrase,
             )
             .await?;
+            config.reconcile_rotation(&mut vault, &passphrase).await?;
             drop(passphrase);
             config
                 .serve(&mut vault, std::io::stdin(), std::io::stdout())
@@ -603,9 +604,8 @@ fn main() {
 
         let (done_tx, done_rx) = futures::channel::oneshot::channel::<()>();
         std::thread::spawn(move || {
-            for conn in listener.incoming().flatten() {
-                let mut stream = conn;
-                if !qtn_node::validator_rpc::read_signer_status_request(&mut stream){continue}
+            qtn_node::validator_rpc::serve_http(listener,&std::sync::atomic::AtomicBool::new(false),|stream|{
+                if !qtn_node::validator_rpc::read_signer_status_request(stream){return;}
                 let validator_height = match forward_http_once(
                     &upstream_clean,
                     "GET",
@@ -639,14 +639,8 @@ fn main() {
                     "validator_height": validator_height,
                 }))
                 .unwrap_or_else(|_| b"{}".to_vec());
-                let header = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-                    payload.len()
-                );
-                let _ = stream.write_all(header.as_bytes());
-                let _ = stream.write_all(&payload);
-                let _ = stream.flush();
-            }
+                qtn_node::validator_rpc::write_http_response(stream,200,"OK","application/json",&payload);
+            });
             let _ = done_tx.send(());
         });
         let _ = done_rx.await;

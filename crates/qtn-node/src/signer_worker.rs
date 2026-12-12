@@ -204,6 +204,30 @@ impl<E: Context> IsolatedSignerVault<E> {
         {
             return Err("inactive sender or batch".into());
         }
+        let transport: BTreeMap<_, _> = auth
+            .members
+            .iter()
+            .map(|(&id, m)| (id, m.kem_ek.clone()))
+            .collect();
+        let batch = SigningBatch {
+            context: &s.batch,
+            width: s.manifest.width,
+            slots_root: s.manifest.slots_root,
+            leaves,
+            paths,
+            issuer: auth
+                .state
+                .public_key_bytes
+                .as_slice()
+                .try_into()
+                .map_err(|_| "invalid issuer")?,
+            tbs: tbs_der,
+            ctx: call.signing_context(),
+            shares: &auth.state.share_commitments,
+            transport: &transport,
+        };
+        batch.preflight(id)?;
+        auth.call()?;
         let mut frame = ConsumedNonceFrame {
             kind: Kind::Reserve,
             key_slot: e.context.key_slot,
@@ -243,28 +267,6 @@ impl<E: Context> IsolatedSignerVault<E> {
         let nonces = self
             .take_nonces(frame, &s.manifest, &s.batch.slot_indices)
             .await?;
-        let transport: BTreeMap<_, _> = auth
-            .members
-            .iter()
-            .map(|(&id, m)| (id, m.kem_ek.clone()))
-            .collect();
-        let batch = SigningBatch {
-            context: &s.batch,
-            width: s.manifest.width,
-            slots_root: s.manifest.slots_root,
-            leaves,
-            paths,
-            issuer: auth
-                .state
-                .public_key_bytes
-                .as_slice()
-                .try_into()
-                .map_err(|_| "invalid issuer")?,
-            tbs: tbs_der,
-            ctx: call.signing_context(),
-            shares: &auth.state.share_commitments,
-            transport: &transport,
-        };
         auth.call()?;
         let out = batch.send(
             id,
@@ -733,6 +735,9 @@ impl<E: Context> IsolatedSignerVault<E> {
             .ok_or("missing decision")?;
         let digest = hash("SigningDecision", lock)?;
         let slot = checked.winner.slot;
+        checked
+            .winner
+            .check_context(tr, &checked.tbs, checked.ctx)?;
         let open = checked.winner.digest()?;
         if checked.decision != *lock
             || auth.expected != digest

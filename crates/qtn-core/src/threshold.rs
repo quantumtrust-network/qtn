@@ -750,6 +750,22 @@ impl Call {
 }
 
 impl SigningAttempt {
+    /// The rejection digest and manifest fix the only possible successor.
+    pub fn next_batch(&self, previous: Id) -> Result<BatchContext, String> {
+        let mut next = self.batch.clone();
+        next.batch_idx = next.batch_idx.checked_add(1).ok_or("batch overflow")?;
+        next.slot_indices = batch_slots(
+            next.attempt.order.key_slot.tag_byte(),
+            self.manifest.width,
+            next.batch_idx,
+        )?;
+        next.mpc_material_root = Id::new(hash(
+            "NextMaterial",
+            &(self.manifest.prep_id, next.batch_idx, previous),
+        )?);
+        Ok(next)
+    }
+
     /// Delivery coverage does not authorize an arbitrary subset of recipients.
     /// Members explicitly approve the exact proposed S, M and receipt root.
     pub fn selection_digest(
@@ -1033,6 +1049,7 @@ impl PendingSyscallEntry {
             Action::RecordBatchRejection { checks_root, votes } => {
                 let s = self.signing.as_mut().ok_or("no signing attempt")?;
                 let d = s.lock.as_ref().ok_or("unlocked batch")?;
+                r.group(&d.senders, true)?;
                 let result = hash("BatchRejected", &(d, checks_root))?;
                 r.check("BatchRejected", result, votes, Some(&s.participants), true)?;
                 self.previous = ByteArray::new(result);
@@ -1047,13 +1064,7 @@ impl PendingSyscallEntry {
                         .ok_or("batch deadline overflow")?
                         .min(c.expires_at_height)
                         .min(self.valid_through);
-                    s.batch.batch_idx += 1;
-                    s.batch.slot_indices =
-                        batch_slots(c.key_slot.tag_byte(), s.manifest.width, s.batch.batch_idx)?;
-                    s.batch.mpc_material_root = ByteArray::new(hash(
-                        "NextMaterial",
-                        &(s.manifest.prep_id, s.batch.batch_idx, self.previous),
-                    )?);
+                    s.batch = s.next_batch(self.previous)?;
                 }
             }
             Action::CloseThresholdAttempt { votes } => {
@@ -1069,6 +1080,7 @@ impl PendingSyscallEntry {
             Action::DeliverSigningReceipt { signing: x } => {
                 let s = self.signing.as_ref().ok_or("missing signing attempt")?;
                 let d = s.lock.as_ref().ok_or("no lock")?;
+                r.group(&d.senders, true)?;
                 if !s.batch.slot_indices.contains(&x.slot) {
                     return Err("winner outside batch".into());
                 }
@@ -1401,6 +1413,17 @@ mod tests {
             verify(signed(&header), false).unwrap().culprit,
             state.members[&13]
         );
+        for size in [
+            qtn_zk::threshold::MAX_PROOF,
+            qtn_zk::threshold::MAX_PROOF + 1,
+        ] {
+            let mut padded = signed(&header);
+            padded.proof = ByteBuf::from(vec![0; size]);
+            let mut claim = header.clone();
+            claim.proof_digest = Id::new(hash("ShareProof", &padded.proof).unwrap());
+            padded.signature = signed(&claim).signature;
+            assert_eq!(verify(padded, false).unwrap().culprit, state.members[&13]);
+        }
         let mut altered = signed(&header);
         altered.proof.pop();
         assert!(verify(altered, false).is_err());

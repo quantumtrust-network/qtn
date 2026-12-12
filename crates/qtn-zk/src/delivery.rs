@@ -243,7 +243,9 @@ impl Delivery<'_> {
     /// seed, ciphertext and position. Silence is not a response.
     pub fn replay(&self, seed: &Hash, ct: &[u8]) -> Result<bool, String> {
         let aad = self.aad()?;
-        self.size(ct)?;
+        if self.size(ct).is_err() {
+            return Ok(false);
+        }
         let (mut ss, expected) = self.encaps(seed)?;
         if expected != ct[..1088] {
             ss.zeroize();
@@ -279,6 +281,16 @@ fn directed_replay_and_path_bind_the_recipient() {
     assert_eq!(d.decrypt(&dk, &c).unwrap()[0].coeffs, o.coeffs);
     assert!(d.replay(&[11; 32], &c).unwrap());
     assert!(!d.replay(&[10; 32], &c).unwrap());
+    for bad in [
+        &[][..],
+        &c[..c.len() - 1],
+        &[c.clone(), vec![0]].concat()[..],
+    ] {
+        assert!(!d.replay(&[11; 32], bad).unwrap());
+        assert!(d.decrypt(&dk, bad).is_err());
+    }
+    d.receiver = 0;
+    assert!(d.replay(&[11; 32], &[]).is_err());
     d.receiver = 1;
     assert!(d.decrypt(&dk, &c).is_err());
     let t = Tree::new("Signing", &[vec![], c.clone(), vec![]]).unwrap();

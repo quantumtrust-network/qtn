@@ -1611,14 +1611,38 @@ pub fn verify_vetkd_ciphertext(
     let env: VetKdCiphertextProofEnvelope = crate::threshold::strict_postcard(proof_bytes)
         .map_err(|e| format!("VETKD_CT_ENVELOPE_DECODE_FAILED: {e}"))?;
     if env.version != 1 {
-        return Err(format!("UNSUPPORTED_VETKD_CT_PROOF_VERSION: {}", env.version));
+        return Err(format!(
+            "UNSUPPORTED_VETKD_CT_PROOF_VERSION: {}",
+            env.version
+        ));
+    }
+    let proof: QtnStarkProof = crate::threshold::strict_postcard(&env.stark_proof)
+        .map_err(|e| format!("VETKD_CT_PROOF_DECODE_FAILED: {e}"))?;
+    if proof.degree_bits != TRACE_ROWS.ilog2() as usize + 1 {
+        return Err("VETKD_CT_PROOF_DEGREE_MISMATCH".into());
     }
     let params = prepare_vetkd_ct_params(stmt, &env.com_r, &env.com_e, &env.com_q)?;
-    let proof: QtnStarkProof = postcard::from_bytes(&env.stark_proof)
-        .map_err(|e| format!("VETKD_CT_PROOF_DECODE_FAILED: {e}"))?;
     let config = verifier_stark_config();
     let air = VetKdCiphertextAir::new();
     let pi = params.to_public_values();
-    verify(&config, &air, &proof, &pi)
-        .map_err(|e| format!("VETKD_CT_STARK_VERIFY_FAILED: {e:?}"))
+    verify(&config, &air, &proof, &pi).map_err(|e| format!("VETKD_CT_STARK_VERIFY_FAILED: {e:?}"))
+}
+
+#[cfg(test)]
+pub(crate) fn check_inner_encoding(stmt: &VetKdCiphertextStatement<'_>, bytes: &[u8]) {
+    let mut env: VetKdCiphertextProofEnvelope = crate::threshold::strict_postcard(bytes).unwrap();
+    let mut proof: QtnStarkProof = crate::threshold::strict_postcard(&env.stark_proof).unwrap();
+    env.stark_proof.push(0);
+    assert!(
+        verify_vetkd_ciphertext(stmt, &postcard::to_allocvec(&env).unwrap())
+            .unwrap_err()
+            .contains("DECODE_FAILED")
+    );
+    proof.degree_bits += 1;
+    env.stark_proof = postcard::to_allocvec(&proof).unwrap();
+    assert!(
+        verify_vetkd_ciphertext(stmt, &postcard::to_allocvec(&env).unwrap())
+            .unwrap_err()
+            .contains("DEGREE_MISMATCH")
+    );
 }

@@ -77,15 +77,20 @@ pub fn forward_http_once(
     body: &[u8],
     timeout: Duration,
 ) -> Result<(u16, String, String, Vec<u8>), String> {
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or("invalid timeout")?;
     let addr = host_port
         .to_socket_addrs()
         .map_err(|e| format!("resolve {host_port}: {e}"))?
         .next()
         .ok_or_else(|| format!("no socket address for {host_port}"))?;
-    let mut conn = TcpStream::connect_timeout(&addr, timeout)
-        .map_err(|e| format!("connect {host_port}: {e}"))?;
-    let _ = conn.set_read_timeout(Some(timeout));
-    let _ = conn.set_write_timeout(Some(timeout));
+    let mut conn = TcpStream::connect_timeout(
+        &addr,
+        deadline.saturating_duration_since(std::time::Instant::now()),
+    )
+    .map_err(|e| format!("connect {host_port}: {e}"))?;
+    let mut conn = crate::deadline_io::Timed::until(&mut conn, deadline);
 
     let ct_header = if content_type.is_empty() {
         "application/json"
@@ -178,9 +183,25 @@ fn forward_with_failover(
     }
     let start = rr_cursor.fetch_add(1, Ordering::Relaxed) % upstreams.len();
     let mut last_err = String::new();
+    let mut missing = None;
+    let deadline = std::time::Instant::now()
+        .checked_add(timeout)
+        .ok_or("invalid timeout")?;
     for offset in 0..upstreams.len() {
         let idx = (start + offset) % upstreams.len();
-        match forward_http_once(&upstreams[idx], method, path, content_type, body, timeout) {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match forward_http_once(&upstreams[idx], method, path, content_type, body, left) {
+            Ok(response)
+                if response.0 == 404
+                    && method == "GET"
+                    && (path.starts_with("/rpc/threshold/finality/")
+                        || path.starts_with("/rpc/block/")) =>
+            {
+                missing = Some(response)
+            }
             Ok((status, reason, ct, resp_body)) if status < 500 => {
                 return Ok((status, reason, ct, resp_body));
             }
@@ -192,7 +213,7 @@ fn forward_with_failover(
             }
         }
     }
-    Err(format!("all upstream validators failed: {last_err}"))
+    missing.ok_or_else(|| format!("all upstream validators failed: {last_err}"))
 }
 
 /// Spawns the stateless `qtn-gateway` HTTP edge server on `config.bind_addr`.
@@ -225,24 +246,9 @@ pub fn spawn_gateway_edge_server(config: GatewayEdgeConfig) -> Result<GatewayEdg
     let rr_cursor = Arc::new(AtomicUsize::new(0));
 
     let join = thread::spawn(move || {
-        while !stop_bg.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    handle_gateway_connection(
-                        &mut stream,
-                        &public_base_url,
-                        &upstreams,
-                        &rr_cursor,
-                        timeout,
-                    );
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
+        crate::validator_rpc::serve_http(listener, &stop_bg, |stream| {
+            handle_gateway_connection(stream, &public_base_url, &upstreams, &rr_cursor, timeout)
+        });
     });
 
     Ok(GatewayEdgeHandle {

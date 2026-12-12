@@ -167,7 +167,7 @@ QuantumTrust has no PoW mining. It uses **E-RoT (Equilibrium Root-of-Trust) serv
 
 ### 3.1 `qtn-core --serve` Flags
 
-The simulator requires `--dev-single-host-direct-sign` even with `--dev`. Start with an empty directory. The [multi-process guide](threshold-protocol-21.md) covers `--genesis`, signer status and how to submit and query asynchronous orders. Use `--dev --genesis <file>` only for a signed loopback test network with 4–63 validators. Public genesis still requires 64. A failed vetKD order refunds 50 Gas minus 10 per finalized attempt. Use `--ceremony` with a locally checked plan. Verify the digest before `--endorse-genesis`. Reserve `--worker` for a trusted local supervisor. Wait for the relevant slot to pass its test before sending a business request.
+The simulator requires `--dev-single-host-direct-sign` even with `--dev`. Start with an empty directory. The [multi-process guide](threshold-protocol-21.md) covers `--genesis`, signer status and how to submit and query asynchronous orders. Use `--dev --genesis <file>` only for a signed loopback test network with 4–63 validators. Public genesis still requires 64. A failed vetKD order refunds 50 Gas minus 10 per finalized attempt. Use `--ceremony` with a locally checked plan. Verify the digest before `--endorse-genesis`. Reserve `--worker` for a trusted local supervisor. Wait for the relevant slot to pass its test before sending a business request. Use the local `Sweep` job on idle holders to reclaim expired allocations.
 
 The defaults are the **secure configuration**: public-DNS HTTP-01 (with SSRF blocking), CAA checking, no faucet, no welcome grant and no EAB keys.
 

@@ -66,12 +66,52 @@ pub struct Inventory {
     bits: VecDeque<DaBit<Fq6>>,
     masks: VecDeque<Word>,
 }
+// Extract each field while the queue element is still live. Volatile
+// zeroization happens before moving the head, including on early abort.
+impl<F: Scalar> Auth<F> {
+    fn extract(&mut self) -> Self {
+        let out = Self {
+            x: self.x,
+            mac: self.mac,
+        };
+        self.x.zeroize();
+        self.mac.zeroize();
+        out
+    }
+}
+
+fn consume<T, U>(queue: &mut VecDeque<T>, extract: impl FnOnce(&mut T) -> U) -> Option<U> {
+    let out = extract(queue.front_mut()?);
+    drop(queue.pop_front());
+    Some(out)
+}
+
+fn guarded<T: MpcTransport, R>(
+    p: &mut LocalMpcParticipant<T>,
+    f: impl FnOnce(&mut LocalMpcParticipant<T>) -> Result<R, String>,
+) -> Result<R, String> {
+    if p.failed {
+        return Err("aborted MPC session".into());
+    }
+    let result = f(p);
+    if result.is_err() {
+        p.failed = true;
+    }
+    result
+}
 impl Inventory {
     pub fn initialize<T: MpcTransport>(p: &mut LocalMpcParticipant<T>) -> Result<Self, String> {
+        let alpha = p.random_shares::<Fq6>(1)?[0];
+        Self::with_alpha(p, alpha)
+    }
+    fn with_alpha<T: MpcTransport>(
+        p: &mut LocalMpcParticipant<T>,
+        alpha: Fq6,
+    ) -> Result<Self, String> {
         Ok(Self {
             session: p.session,
             started: false,
-            alpha: Zeroizing::new(p.random_shares::<Fq6>(1)?[0]),
+            alpha: Zeroizing::new(alpha),
             beta: Zeroizing::new(p.random_shares::<Binary>(1)?[0]),
             triples: VecDeque::new(),
             bits: VecDeque::new(),
@@ -85,47 +125,58 @@ impl Inventory {
         bits: usize,
         masks: usize,
     ) -> Result<(), String> {
-        if p.session != self.session || self.started || p.failed {
-            return Err("incompatible preprocessing".into());
-        }
-        // The VSS and daBit calls each have a wire-size limit. A signing
-        // batch needs many such calls. Keep each sacrifice independent.
-        // Authenticate the entire layer with independent sacrificed
-        // bootstrap triples. Never recycle an online item as bootstrap.
-        let batch = p.vss_width::<Binary>() / 2;
-        for start in (0..triples).step_by(batch) {
-            let material = p.triples::<Binary>((triples - start).min(batch))?;
-            let pairs = Zeroizing::new(
-                material
-                    .iter()
-                    .flat_map(|item| [item.a, item.b, item.c])
-                    .map(|x| (*self.beta, x))
-                    .collect::<Vec<_>>(),
-            );
-            let tags = p.raw_products(&pairs)?;
-            for (item, g) in material.into_iter().zip(tags.chunks_exact(3)) {
-                let [x, y, z] = [item.a, item.b, item.c];
-                self.triples.push_back(AuthenticatedTriple([
-                    Auth { x, mac: g[0] },
-                    Auth { x: y, mac: g[1] },
-                    Auth { x: z, mac: g[2] },
-                ]));
+        guarded(p, |p| {
+            if p.session != self.session || self.started || p.failed {
+                return Err("incompatible preprocessing".into());
             }
-        }
-        for start in (0..bits).step_by(128) {
+            // The VSS and daBit calls each have a wire-size limit. A signing
+            // batch needs many such calls. Keep each sacrifice independent.
+            // Authenticate the entire layer with independent sacrificed
+            // bootstrap triples. Never recycle an online item as bootstrap.
+            self.triples
+                .try_reserve_exact(triples)
+                .map_err(|_| "triple capacity")?;
             self.bits
-                .extend(p.dabits((bits - start).min(128), *self.alpha, *self.beta)?);
-        }
-        for start in (0..masks).step_by(256) {
-            let values = p.random_shares::<Fq6>((masks - start).min(256))?;
-            let products = p.raw_products(&Zeroizing::new(
-                values.iter().map(|&v| (*self.alpha, v)).collect::<Vec<_>>(),
-            ))?;
-            for (&x, &mac) in values.iter().zip(products.iter()) {
-                self.masks.push_back(Auth { x, mac });
+                .try_reserve_exact(bits)
+                .map_err(|_| "bit capacity")?;
+            self.masks
+                .try_reserve_exact(masks)
+                .map_err(|_| "mask capacity")?;
+            let batch = p.vss_width::<Binary>() / 2;
+            for start in (0..triples).step_by(batch) {
+                let material = p.triples::<Binary>((triples - start).min(batch))?;
+                let pairs = Zeroizing::new(
+                    material
+                        .iter()
+                        .flat_map(|item| [item.a, item.b, item.c])
+                        .map(|x| (*self.beta, x))
+                        .collect::<Vec<_>>(),
+                );
+                let tags = p.raw_products(&pairs)?;
+                for (item, g) in material.into_iter().zip(tags.chunks_exact(3)) {
+                    let [x, y, z] = [item.a, item.b, item.c];
+                    self.triples.push_back(AuthenticatedTriple([
+                        Auth { x, mac: g[0] },
+                        Auth { x: y, mac: g[1] },
+                        Auth { x: z, mac: g[2] },
+                    ]));
+                }
             }
-        }
-        Ok(())
+            for start in (0..bits).step_by(128) {
+                self.bits
+                    .extend(p.dabits((bits - start).min(128), *self.alpha, *self.beta)?);
+            }
+            for start in (0..masks).step_by(256) {
+                let values = p.random_shares::<Fq6>((masks - start).min(256))?;
+                let products = p.raw_products(&Zeroizing::new(
+                    values.iter().map(|&v| (*self.alpha, v)).collect::<Vec<_>>(),
+                ))?;
+                for (&x, &mac) in values.iter().zip(products.iter()) {
+                    self.masks.push_back(Auth { x, mac });
+                }
+            }
+            Ok(())
+        })
     }
 }
 /// Material made before the ledger assigns an order. This type has no
@@ -171,32 +222,34 @@ impl Prepared {
         material: Hash,
         d: &SigningDecision,
     ) -> Result<Inventory, String> {
-        if self.owner != p.id
-            || self.group != p.ids
-            || self.f != p.f
-            || self.material != material
-            || self.inventory.session != material
-            || p.failed
-            || p.round != 0
-            || p.session == material
-            || hash("SigningDecision", d)? != p.session
-            || d.participants != p.ids
-            || self.inventory.masks.len() != d.batch.slot_indices.len() * L * 256
-        {
-            return Err("incompatible offline inventory".into());
-        }
-        let context = hash(
-            "InventoryDecision",
-            &(Id::new(material), Id::new(self.root), Id::new(p.session)),
-        )?;
-        let confirmed = p.broadcast(21, &context)?;
-        if confirmed.iter().any(|r| r.as_slice() != context) {
-            p.failed = true;
-            return Err("preprocessing transcript disagreement".into());
-        }
-        let mut inventory = self.inventory;
-        inventory.session = p.session;
-        Ok(inventory)
+        guarded(p, |p| {
+            if self.owner != p.id
+                || self.group != p.ids
+                || self.f != p.f
+                || self.material != material
+                || self.inventory.session != material
+                || p.failed
+                || p.round != 0
+                || p.session == material
+                || hash("SigningDecision", d)? != p.session
+                || d.participants != p.ids
+                || self.inventory.masks.len() != d.batch.slot_indices.len() * L * 256
+            {
+                return Err("incompatible offline inventory".into());
+            }
+            let context = hash(
+                "InventoryDecision",
+                &(Id::new(material), Id::new(self.root), Id::new(p.session)),
+            )?;
+            let confirmed = p.broadcast(21, &context)?;
+            if confirmed.iter().any(|r| r.as_slice() != context) {
+                p.failed = true;
+                return Err("preprocessing transcript disagreement".into());
+            }
+            let mut inventory = self.inventory;
+            inventory.session = p.session;
+            Ok(inventory)
+        })
     }
 }
 
@@ -230,11 +283,9 @@ impl<T: MpcTransport> Circuit<'_, T> {
             let mut gates = Vec::with_capacity(chunk.len());
             let mut diffs = Vec::with_capacity(2 * chunk.len());
             for &(x, y) in chunk {
-                let AuthenticatedTriple([a, b, c]) = self
-                    .inv
-                    .triples
-                    .pop_front()
-                    .ok_or("exhausted binary triples")?;
+                let [a, b, c] =
+                    consume(&mut self.inv.triples, |t| t.0.each_mut().map(Auth::extract))
+                        .ok_or("exhausted binary triples")?;
                 diffs.extend([x.sub(&a), y.sub(&b)]);
                 gates.push((a, b, c));
             }
@@ -310,12 +361,10 @@ impl<T: MpcTransport> Circuit<'_, T> {
                 let mut r = Auth::public(*self.inv.alpha, Fq6::ZERO);
                 let mut lane = Vec::with_capacity(23);
                 for i in 0..23 {
-                    let (a, b) = self
-                        .inv
-                        .bits
-                        .pop_front()
-                        .ok_or("exhausted daBits")?
-                        .into_parts();
+                    let (a, b) = consume(&mut self.inv.bits, |d| {
+                        (d.arithmetic.extract(), d.binary.extract())
+                    })
+                    .ok_or("exhausted daBits")?;
                     r = r.add(&a.scale(Fq6::from_base(1 << i)));
                     lane.push(b);
                 }
@@ -489,12 +538,38 @@ pub struct Winner {
     pub slot: u8,
     pub checks_root: Id,
     decision: Id,
+    high: [u8; W1_BYTES],
     z: Vec<Word>,
     challenge: [u8; CTILDE_BYTES],
     ct: [Poly; K],
     ct0: [Poly; K],
 }
 impl Winner {
+    /// Check the public key, internal transcript, context and exact message
+    /// before recording a permit or opening any response.
+    pub fn check_context(
+        &self,
+        tr: &PqKeyTranscript,
+        msg: &[u8],
+        ctx: &[u8],
+    ) -> Result<(), String> {
+        if ctx.len() > 255
+            || compute_tr(&tr.pk_bytes) != tr.tr
+            || compute_c_tilde(&compute_mu(&tr.tr, msg, ctx), &self.high) != self.challenge
+            || pk_encode(&tr.rho, &tr.t1) != tr.pk_bytes
+            || expand_a(&tr.rho) != tr.a_hat
+            || power2round_vec(&tr.t_full) != (tr.t1, tr.t0)
+        {
+            return Err("winner transcript or message mismatch".into());
+        }
+        let c = sample_in_ball(&self.challenge);
+        if (0..K).any(|i| {
+            poly_mul(&c, &tr.t_full[i]) != self.ct[i] || poly_mul(&c, &tr.t0[i]) != self.ct0[i]
+        }) {
+            return Err("winner key mismatch".into());
+        }
+        Ok(())
+    }
     pub fn digest(&self) -> Result<Hash, String> {
         hash("OpenWinner", &(self.decision, self.slot, self.checks_root))
     }
@@ -512,61 +587,64 @@ pub fn check_batch<T: MpcTransport>(
     w1: &[[u8; W1_BYTES]],
     inputs: Zeroizing<Vec<Vec<u64>>>,
 ) -> Result<Option<Winner>, String> {
-    let decision = hash("SigningDecision", d)?;
-    if inv.started
-        || p.failed
-        || inv.session != decision
-        || p.session != decision
-        || p.ids != d.participants
-        || inputs.len() != w1.len()
-        || inputs.len() != d.batch.slot_indices.len()
-        || ctx.len() > 255
-        || inputs
-            .iter()
-            .any(|r| r.len() != L * 256 || r.iter().any(|&x| x >= Q_MLDSA))
-    {
-        return Err("incompatible signing material".into());
-    }
-    inv.started = true;
-    let mu = compute_mu(&tr.tr, msg, ctx);
-    for ((&slot, bytes), input) in d.batch.slot_indices.iter().zip(w1).zip(inputs.iter()) {
-        let challenge = compute_c_tilde(&mu, bytes);
-        let c = sample_in_ball(&challenge);
-        let ct = std::array::from_fn(|i| poly_mul(&c, &tr.t_full[i]));
-        let ct0 = std::array::from_fn(|i| poly_mul(&c, &tr.t0[i]));
-        let mut masks = Vec::with_capacity(input.len());
-        let mut delta = Zeroizing::new(Vec::with_capacity(input.len()));
-        for &v in input {
-            let mask = inv.masks.pop_front().ok_or("exhausted input masks")?;
-            delta.push(Fq6::from_base(v).sub(mask.x));
-            masks.push(mask);
-        }
-        let opened = Zeroizing::new(p.open(&delta)?);
-        let z: Vec<_> = masks
-            .into_iter()
-            .zip(opened.iter())
-            .map(|(mask, &d)| mask.add(&Word::public(*inv.alpha, d)))
-            .collect();
-        let v = apply_matrix(tr, &z, *inv.alpha, &ct);
-        if (Circuit {
-            p,
-            inv,
-            pending: Zeroizing::new(Vec::new()),
-        })
-        .accept(&z, &v, &w1_decode(bytes), &ct0)?
+    guarded(p, |p| {
+        let decision = hash("SigningDecision", d)?;
+        if inv.started
+            || p.failed
+            || inv.session != decision
+            || p.session != decision
+            || p.ids != d.participants
+            || inputs.len() != w1.len()
+            || inputs.len() != d.batch.slot_indices.len()
+            || ctx.len() > 255
+            || inputs
+                .iter()
+                .any(|r| r.len() != L * 256 || r.iter().any(|&x| x >= Q_MLDSA))
         {
-            return Ok(Some(Winner {
-                slot,
-                decision: Id::new(decision),
-                checks_root: Id::new(p.transcript()),
-                z,
-                challenge,
-                ct,
-                ct0,
-            }));
+            return Err("incompatible signing material".into());
         }
-    }
-    Ok(None)
+        inv.started = true;
+        let mu = compute_mu(&tr.tr, msg, ctx);
+        for ((&slot, bytes), input) in d.batch.slot_indices.iter().zip(w1).zip(inputs.iter()) {
+            let challenge = compute_c_tilde(&mu, bytes);
+            let c = sample_in_ball(&challenge);
+            let ct = std::array::from_fn(|i| poly_mul(&c, &tr.t_full[i]));
+            let ct0 = std::array::from_fn(|i| poly_mul(&c, &tr.t0[i]));
+            let mut masks = Vec::with_capacity(input.len());
+            let mut delta = Zeroizing::new(Vec::with_capacity(input.len()));
+            for &v in input {
+                let mask = consume(&mut inv.masks, Auth::extract).ok_or("exhausted input masks")?;
+                delta.push(Fq6::from_base(v).sub(mask.x));
+                masks.push(mask);
+            }
+            let opened = Zeroizing::new(p.open(&delta)?);
+            let z: Vec<_> = masks
+                .into_iter()
+                .zip(opened.iter())
+                .map(|(mask, &d)| mask.add(&Word::public(*inv.alpha, d)))
+                .collect();
+            let v = apply_matrix(tr, &z, *inv.alpha, &ct);
+            if (Circuit {
+                p,
+                inv,
+                pending: Zeroizing::new(Vec::new()),
+            })
+            .accept(&z, &v, &w1_decode(bytes), &ct0)?
+            {
+                return Ok(Some(Winner {
+                    slot,
+                    decision: Id::new(decision),
+                    high: *bytes,
+                    checks_root: Id::new(p.transcript()),
+                    z,
+                    challenge,
+                    ct,
+                    ct0,
+                }));
+            }
+        }
+        Ok(None)
+    })
 }
 
 /// The durable barrier must re-check current authorization and sync the
@@ -581,41 +659,45 @@ pub fn release_winner<T: MpcTransport>(
     ctx: &[u8],
     barrier: impl FnOnce(Hash) -> Result<(), String>,
 ) -> Result<CombinedThresholdSignature, String> {
-    if inv.session != p.session
-        || *w.decision != p.session
-        || *w.checks_root != p.transcript()
-        || !votes.keys().eq(p.ids.iter())
-    {
-        return Err("missing unanimous winner permit".into());
-    }
-    let digest = w.digest()?;
-    for (&id, vote) in votes {
-        verify_threshold_vote(id, "OpenWinner", &digest, vote, &p.keys[&id])?;
-    }
-    barrier(digest)?;
-    let revealed = Zeroizing::new(p.checked_open(*inv.alpha, &w.z)?);
-    p.failed = true; // Single release, including failed independent verification.
-    if revealed.iter().any(|x| x.0[1..] != [0; 5]) {
-        return Err("non-prime-field response".into());
-    }
-    let z = Zeroizing::new(std::array::from_fn(|j| {
-        Poly(std::array::from_fn(|i| revealed[256 * j + i].0[0] as i32))
-    }));
-    let lhs = mat_vec_mul(&tr.a_hat, &z);
-    let neg = std::array::from_fn(|i| Poly::ZERO.sub(&w.ct0[i]));
-    let v = std::array::from_fn(|i| lhs[i].sub(&w.ct[i]).add(&w.ct0[i]));
-    let (hint, weight) = make_hint_vec(&neg, &v);
-    if weight > OMEGA {
-        return Err("invalid hint weight".into());
-    }
-    let signature = Zeroizing::new(sig_encode(&w.challenge, &z, &hint));
-    if !release_gate_accepts(tr, msg, ctx, &signature) {
-        return Err("FIPS 204 verification failed".into());
-    }
-    Ok(CombinedThresholdSignature {
-        signature: *signature,
-        winning_slot: w.slot as usize,
-        evaluated_slots: w.slot as usize + 1,
+    guarded(p, |p| {
+        w.check_context(tr, msg, ctx)?;
+        if !inv.started
+            || inv.session != p.session
+            || *w.decision != p.session
+            || *w.checks_root != p.transcript()
+            || !votes.keys().eq(p.ids.iter())
+        {
+            return Err("missing unanimous winner permit".into());
+        }
+        let digest = w.digest()?;
+        for (&id, vote) in votes {
+            verify_threshold_vote(id, "OpenWinner", &digest, vote, &p.keys[&id])?;
+        }
+        barrier(digest)?;
+        let revealed = Zeroizing::new(p.checked_open(*inv.alpha, &w.z)?);
+        p.failed = true; // Single release, including failed independent verification.
+        if revealed.iter().any(|x| x.0[1..] != [0; 5]) {
+            return Err("non-prime-field response".into());
+        }
+        let z = Zeroizing::new(std::array::from_fn(|j| {
+            Poly(std::array::from_fn(|i| revealed[256 * j + i].0[0] as i32))
+        }));
+        let lhs = mat_vec_mul(&tr.a_hat, &z);
+        let neg = std::array::from_fn(|i| Poly::ZERO.sub(&w.ct0[i]));
+        let v = std::array::from_fn(|i| lhs[i].sub(&w.ct[i]).add(&w.ct0[i]));
+        let (hint, weight) = make_hint_vec(&neg, &v);
+        if weight > OMEGA {
+            return Err("invalid hint weight".into());
+        }
+        let signature = Zeroizing::new(sig_encode(&w.challenge, &z, &hint));
+        if !release_gate_accepts(tr, msg, ctx, &signature) {
+            return Err("FIPS 204 verification failed".into());
+        }
+        Ok(CombinedThresholdSignature {
+            signature: *signature,
+            winning_slot: w.slot as usize,
+            evaluated_slots: w.slot as usize + 1,
+        })
     })
 }
 
@@ -770,6 +852,9 @@ fn full_slot_over_nine_signed_links_checks_and_releases_one_winner() {
                 .unwrap()
                 .expect("accepting test vector");
             assert_eq!(winner.slot, 0);
+            assert!(winner.check_context(&tr, b"changed", b"").is_err());
+            assert!(winner.check_context(&tr, msg, b"x").is_err());
+            assert!(winner.check_context(&tr, msg, &[0; 256]).is_err());
             assert_eq!(inv.bits.len(), inv.triples.len());
             let vote =
                 sign_threshold_vote(i, "OpenWinner", &winner.digest().unwrap(), &p.sk).unwrap();
@@ -862,22 +947,24 @@ pub(super) fn offline_high_bits<T: MpcTransport>(
     nonce: &[Word],
     alpha: Fq6,
 ) -> Result<[u8; W1_BYTES], String> {
-    if nonce.len() != L * 256 {
-        return Err("wrong nonce width".into());
-    }
-    let y = apply_matrix(tr, nonce, alpha, &[Poly::ZERO; K]);
-    let mut inv = Inventory::initialize(p)?;
-    inv.alpha = Zeroizing::new(alpha);
-    const EXTRA: usize = 32;
-    inv.replenish(p, 129 * K * 256 + 23 * EXTRA, 23 * (K * 256 + EXTRA), 0)?;
-    let mut c = Circuit {
-        p,
-        inv: &mut inv,
-        pending: Zeroizing::new(Vec::new()),
-    };
-    let raw = c.high_bits(&y)?;
-    let high = std::array::from_fn(|i| Poly(std::array::from_fn(|j| i32::from(raw[i * 256 + j]))));
-    Ok(w1_encode(&high))
+    guarded(p, |p| {
+        if nonce.len() != L * 256 {
+            return Err("wrong nonce width".into());
+        }
+        let y = apply_matrix(tr, nonce, alpha, &[Poly::ZERO; K]);
+        let mut inv = Inventory::with_alpha(p, alpha)?;
+        const EXTRA: usize = 32;
+        inv.replenish(p, 129 * K * 256 + 23 * EXTRA, 23 * (K * 256 + EXTRA), 0)?;
+        let mut c = Circuit {
+            p,
+            inv: &mut inv,
+            pending: Zeroizing::new(Vec::new()),
+        };
+        let raw = c.high_bits(&y)?;
+        let high =
+            std::array::from_fn(|i| Poly(std::array::from_fn(|j| i32::from(raw[i * 256 + j]))));
+        Ok(w1_encode(&high))
+    })
 }
 
 #[test]
@@ -888,4 +975,88 @@ fn high_bits_correction_matches_every_fips_residue() {
         let carry = (((u >> 9) & 1023) + h + 1) >> 10;
         assert_eq!((h + carry) & 15, decompose(x).0);
     }
+}
+
+#[test]
+fn extraction_clears_live_inventory_storage() {
+    let mut a = Auth {
+        x: Binary(12),
+        mac: Binary(99),
+    };
+    let value = a.extract();
+    assert!(value.x == Binary(12) && value.mac == Binary(99));
+    assert!(a.x == Binary(0) && a.mac == Binary(0));
+}
+
+#[test]
+fn release_mismatch_poisons_before_permit_or_io() {
+    struct NoIo;
+    impl MpcTransport for NoIo {
+        fn exchange(&mut self, _: Vec<Packet>) -> Result<Vec<Packet>, String> {
+            panic!("unexpected wire output")
+        }
+    }
+    let mut rng = ChaCha20Rng::seed_from_u64(54);
+    let (tr, _) = qtn_core::dkg::run_distributed_keygen("context-test", 9, 13, &mut rng);
+    let session = [1; 32];
+    let mut p = LocalMpcParticipant::new(
+        1,
+        4,
+        session,
+        (1..=9).map(|i| (i, [1; PK_BYTES])).collect(),
+        Zeroizing::new([0; 4032]),
+        NoIo,
+    )
+    .unwrap();
+    let inv = Inventory {
+        session,
+        started: true,
+        alpha: Zeroizing::new(Fq6::ZERO),
+        beta: Zeroizing::new(Binary(0)),
+        triples: VecDeque::new(),
+        bits: VecDeque::new(),
+        masks: VecDeque::new(),
+    };
+    let high = [0; W1_BYTES];
+    let challenge = compute_c_tilde(&compute_mu(&tr.tr, b"authorized", b""), &high);
+    let c = sample_in_ball(&challenge);
+    let root = Id::new(p.transcript());
+    let winner = || Winner {
+        slot: 0,
+        decision: Id::new(session),
+        checks_root: root,
+        high,
+        z: Vec::new(),
+        challenge,
+        ct: std::array::from_fn(|i| poly_mul(&c, &tr.t_full[i])),
+        ct0: std::array::from_fn(|i| poly_mul(&c, &tr.t0[i])),
+    };
+    let err = release_winner(
+        &mut p,
+        &inv,
+        winner(),
+        &Votes::new(),
+        &tr,
+        b"changed",
+        b"",
+        |_| panic!("unexpected barrier"),
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("mismatch"));
+    assert!(p.failed);
+    assert_eq!(p.round, 0);
+    let err = release_winner(
+        &mut p,
+        &inv,
+        winner(),
+        &Votes::new(),
+        &tr,
+        b"authorized",
+        b"",
+        |_| panic!("unexpected barrier"),
+    )
+    .err()
+    .unwrap();
+    assert!(err.contains("aborted"));
 }

@@ -888,8 +888,25 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
             }
             out
         };
+        // An abandoned self-test may leave tombstones for the next epoch.
+        // Keep them, including their original request and master bindings.
+        let maximum = match self
+            .vault_meta
+            .as_ref()
+            .and_then(|m| m.get(&U64::new(0, 5)))
+        {
+            Some(raw) => u64::from_be_bytes(
+                raw.as_slice()
+                    .try_into()
+                    .map_err(|_| "bad WAL epoch bound")?,
+            ),
+            None => self.data.epoch,
+        };
+        if maximum < self.data.epoch || maximum > self.data.epoch.saturating_add(1) {
+            return Err("wrong WAL epoch bound".into());
+        }
         for frame in &frames {
-            if frame.key_slot != self.data.key_slot || frame.epoch > self.data.epoch {
+            if frame.key_slot != self.data.key_slot || frame.epoch > maximum {
                 return Err("WAL identity mismatch".into());
             }
             if frame.key_id != [0; 32] {
@@ -955,6 +972,7 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
                 return Err("rollback or foreign vault".into());
             }
         }
+        self.retire_allocations(Some(h)).await?;
         let mut meta = self.take_vault_meta()?;
         self.poisoned = true;
         material::discard_retired(&mut meta, h, false);
@@ -1048,6 +1066,7 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
                 frame.kind,
                 NonceTombstoneKind::Close | NonceTombstoneKind::OpenWinner
             ) {
+                meta.remove(&U64::new(material::ALLOCATION, frame.primary_id));
                 for i in 1..=18 {
                     meta.remove(&U64::new(i, frame.primary_id));
                 }
@@ -1142,6 +1161,26 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         self.append_and_sync_frame(frame).await
     }
 
+    pub(crate) fn closed(&self, bundle: u64) -> bool {
+        self.data
+            .offline
+            .as_ref()
+            .and_then(|k| {
+                self.journal_index.reservations.get(&(
+                    self.data.key_slot,
+                    *k.key_id,
+                    self.data.epoch,
+                    bundle,
+                ))
+            })
+            .is_some_and(|r| {
+                matches!(
+                    r.kind,
+                    NonceTombstoneKind::Close | NonceTombstoneKind::OpenWinner
+                )
+            })
+    }
+
     pub fn is_bundle_consumed(&self, bundle_id: u64) -> bool {
         self.consumed_any_slot_bundles.contains(&bundle_id)
     }
@@ -1199,6 +1238,66 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         self.poisoned = false;
         Ok(())
     }
+    pub(crate) fn pending_rotation(&self) -> Result<Option<serde_bytes::ByteArray<32>>, String> {
+        let meta = self.vault_meta.as_ref().ok_or("missing vault")?;
+        match (meta.get(&U64::new(0, 3)), meta.get(&U64::new(0, 4))) {
+            (Some(_), Some(id)) => Ok(Some(serde_bytes::ByteArray::new(
+                id.as_slice().try_into().map_err(|_| "bad rotation id")?,
+            ))),
+            (None, None) => Ok(None),
+            _ => Err("incomplete rotation backup".into()),
+        }
+    }
+
+    /// Resolve only against a verified Current state. Retain the previous
+    /// encrypted share through the test; never roll back the WAL or checkpoint.
+    pub(crate) async fn resolve_rotation(
+        &mut self,
+        active: bool,
+        pass: &[u8],
+    ) -> Result<(), String> {
+        self.pending_rotation()?.ok_or("no rotation pending")?;
+        let restore = if active {
+            None
+        } else {
+            let backup = self
+                .vault_meta
+                .as_ref()
+                .and_then(|m| m.get(&U64::new(0, 3)))
+                .ok_or("missing prior epoch")?;
+            let old = decrypt_vault_bytes(backup, pass, self.kdf_rounds)?;
+            if old.epoch.checked_add(1) != Some(self.data.epoch)
+                || old.node_id != self.data.node_id
+                || old.key_slot != self.data.key_slot
+                || old.auth_sk_seed != self.data.auth_sk_seed
+                || old.offline.as_ref().map(|v| (&v.chain, v.key_id))
+                    != self.data.offline.as_ref().map(|v| (&v.chain, v.key_id))
+            {
+                return Err("wrong prior epoch".into());
+            }
+            Some((old, backup.clone()))
+        };
+        let mut meta = self.take_vault_meta()?;
+        self.poisoned = true;
+        if let Some((_, raw)) = &restore {
+            material::discard_retired(&mut meta, 0, true);
+            meta.put(vault_blob_meta_key(), raw.clone());
+        }
+        meta.remove(&U64::new(0, 3));
+        meta.remove(&U64::new(0, 4));
+        self.vault_meta = Some(
+            meta.sync()
+                .await
+                .map_err(|e| format!("rotation sync: {e}"))?,
+        );
+        if let Some((old, _)) = restore {
+            self.data = old;
+            self.journal_index.retire();
+        }
+        self.poisoned = false;
+        Ok(())
+    }
+
     /// Phase 4 Epoch Rotation & Old-Epoch Erasure (`RFC-001` §2.2 & `RFC-002` §6.3):
     /// Atomically persists the new epoch's reshared secret & fresh pairwise seeds via Commonware
     /// ping-pong [`Metadata`] (`put` + `sync`), then zeroizes the retired epoch's in-memory share!
@@ -1213,20 +1312,38 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         new_kem_dk: Zeroizing<[u8; ml_kem_768::DK_LEN]>,
         passphrase: &[u8],
     ) -> Result<(), String> {
-        self.check_not_poisoned()?;
-        if self.data.epoch.checked_add(1) != Some(new_epoch) {
-            return Err(format!(
-                "INVALID_EPOCH_ROTATION: new_epoch {} does not follow {}",
-                new_epoch, self.data.epoch
-            ));
-        }
+        self.install_rotation(
+            new_epoch,
+            new_share_coeffs,
+            new_blind_coeffs,
+            new_share_salt,
+            new_pairwise_seeds,
+            new_kem_ek,
+            new_kem_dk,
+            None,
+            passphrase,
+        )
+        .await
+    }
+    pub(crate) async fn install_rotation(
+        &mut self,
+        new_epoch: u64,
+        new_share_coeffs: Vec<u64>,
+        new_blind_coeffs: Vec<u64>,
+        new_share_salt: [u8; 32],
+        new_pairwise_seeds: BTreeMap<NodeId, [u8; 32]>,
+        new_kem_ek: [u8; ml_kem_768::EK_LEN],
+        new_kem_dk: Zeroizing<[u8; ml_kem_768::DK_LEN]>,
+        rotation: Option<crate::authorization::VerifiedRotation>,
+        passphrase: &[u8],
+    ) -> Result<(), String> {
         // Build a separate payload. Replacing fields on a clone would drop
         // copies of the retired secrets before SignerVaultData::drop.
-        let next = SignerVaultData {
+        let mut next = SignerVaultData {
             node_id: self.data.node_id,
             key_slot: self.data.key_slot,
             epoch: new_epoch,
-            offline: self.data.offline.clone(),
+            offline: None,
             auth_sk_seed: self.data.auth_sk_seed,
             share_coeffs: new_share_coeffs,
             blind_coeffs: new_blind_coeffs,
@@ -1238,6 +1355,13 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
             kem_ek: ByteBuf::from(new_kem_ek.to_vec()),
             kem_dk: ByteBuf::from(new_kem_dk.to_vec()),
         };
+        self.check_not_poisoned()?;
+        if self.data.epoch.checked_add(1) != Some(new_epoch) {
+            return Err(format!(
+                "INVALID_EPOCH_ROTATION: new_epoch {} does not follow {}",
+                new_epoch, self.data.epoch
+            ));
+        }
         if next.kem_ek == self.data.kem_ek {
             return Err("reused epoch transport key".into());
         }
@@ -1251,9 +1375,31 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
             return Err("mismatched epoch transport key pair".into());
         }
 
+        match (&self.data.offline, rotation.as_ref()) {
+            (None, None) => {}
+            (Some(old), Some(target)) => {
+                next.offline = Some(target.bind(old, &next)?);
+                self.checkpoint(target.height, target.head, target.used, target.scope)
+                    .await?;
+            }
+            _ => return Err("missing authenticated roster transition".into()),
+        }
+        if self.pending_rotation()?.is_some() {
+            return Err("resolve existing rotation first".into());
+        }
+        let backup = rotation
+            .as_ref()
+            .and_then(|r| r.pending)
+            .map(|id| encrypt_vault_bytes(&self.data, passphrase, self.kdf_rounds).map(|b| (id, b)))
+            .transpose()?;
         let enc = encrypt_vault_bytes(&next, passphrase, self.kdf_rounds)?;
         let mut meta = self.take_vault_meta()?;
         self.poisoned = true;
+        if let Some((id, raw)) = backup {
+            meta.put(U64::new(0, 3), raw);
+            meta.put(U64::new(0, 4), id.to_vec());
+        }
+        meta.put(U64::new(0, 5), new_epoch.to_be_bytes().to_vec());
         material::discard_retired(&mut meta, 0, true);
         meta.put(vault_blob_meta_key(), enc);
         match meta.sync().await {

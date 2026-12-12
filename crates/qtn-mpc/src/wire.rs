@@ -101,10 +101,24 @@ impl MpcOfflineWireMessage {
         }
         let (msg, rest) = postcard::take_from_bytes::<Self>(bytes)
             .map_err(|e| format!("MPC_WIRE_DECODE_FAILED: {e}"))?;
-        if !rest.is_empty() {
-            return Err("trailing MPC data".into());
+        if !rest.is_empty() || msg.encode_wire()? != bytes {
+            return Err("noncanonical MPC data".into());
         }
         match &msg {
+            Self::DkgShareContribution {
+                from_node, to_node, ..
+            }
+            | Self::NoncePreprocessingRound {
+                from_node, to_node, ..
+            }
+            | Self::PrivateSignSlotReshare {
+                from_node, to_node, ..
+            } if *from_node == 0 || *to_node == 0 => return Err("invalid MPC endpoint".into()),
+            Self::DkgPublicTShare { from_node: 0, .. }
+            | Self::NonceSlotFinalized { from_node: 0, .. }
+            | Self::PrivateSignAcceptBitShare { from_node: 0, .. } => {
+                return Err("invalid MPC sender".into())
+            }
             Self::NonceSlotFinalized { w1_encoded, .. } if w1_encoded.len() != W1_BYTES => {
                 return Err(format!(
                     "MPC_WIRE_INVALID_W1_LEN: expected {}, got {}",
@@ -193,7 +207,7 @@ impl Fragment {
         bytes: &[u8],
         sk: &[u8; 4032],
     ) -> Result<Vec<Self>, String> {
-        if bytes.len() != kind.bytes() || sender == 0 || receiver == 0 {
+        if bytes.len() != kind.bytes() || sender == 0 || receiver == 0 || session == [0; 32] {
             return Err("bad offline object".into());
         }
         let parts: Vec<_> = bytes.chunks(FRAGMENT_BYTES).map(|x| x.to_vec()).collect();
@@ -239,8 +253,11 @@ impl Assembly {
         kind: FoldedDeal,
         root: Hash,
         timeout: std::time::Duration,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, String> {
+        if session == [0; 32] || sender == 0 || receiver == 0 || timeout.is_zero() {
+            return Err("invalid fragment session".into());
+        }
+        Ok(Self {
             session,
             sender,
             receiver,
@@ -249,7 +266,7 @@ impl Assembly {
             parts: vec![None; kind.bytes().div_ceil(FRAGMENT_BYTES)],
             started: std::time::Instant::now(),
             timeout,
-        }
+        })
     }
     pub fn accept(&mut self, bytes: &[u8], pk: &[u8; 1952]) -> Result<bool, String> {
         if bytes.len() > FRAGMENT_BYTES + 8192 || self.started.elapsed() > self.timeout {
@@ -259,6 +276,7 @@ impl Assembly {
             postcard::take_from_bytes::<Fragment>(bytes).map_err(|e| e.to_string())?;
         let i = part.index as usize;
         if !rest.is_empty()
+            || postcard::to_allocvec(&part).map_err(|e| e.to_string())? != bytes
             || part.version != 21
             || *part.session != self.session
             || *part.root != self.root
@@ -329,7 +347,17 @@ fn fragments_are_bounded_order_independent_and_never_zero_filled() {
         kind,
         *parts[0].root,
         std::time::Duration::from_secs(15),
-    );
+    )
+    .unwrap();
+    assert!(Assembly::new(
+        [0; 32],
+        5,
+        2,
+        kind,
+        *parts[0].root,
+        std::time::Duration::from_secs(1)
+    )
+    .is_err());
     let mut bad = parts[0].clone();
     bad.payload[3] ^= 1;
     assert!(a
@@ -344,4 +372,25 @@ fn fragments_are_bounded_order_independent_and_never_zero_filled() {
         a.accept(&packet, &key).unwrap();
     }
     assert_eq!(a.finish().unwrap(), bytes);
+}
+
+#[test]
+fn wire_enforces_canonical_endpoints() {
+    let msg = |from_node, to_node| MpcOfflineWireMessage::DkgShareContribution {
+        ceremony_id: 1,
+        key_slot_tag: 2,
+        epoch: 1,
+        from_node,
+        to_node,
+        round: 1,
+        payload: ByteBuf::new(),
+    };
+    let decode = MpcOfflineWireMessage::decode_wire;
+    let mut bytes = msg(1, 2).encode_wire().unwrap();
+    assert_eq!(decode(&bytes).unwrap(), msg(1, 2));
+    bytes.splice(..1, [0x80, 0]);
+    assert!(decode(&bytes).is_err());
+    for m in [msg(0, 2), msg(1, 0)] {
+        assert!(decode(&m.encode_wire().unwrap()).is_err());
+    }
 }

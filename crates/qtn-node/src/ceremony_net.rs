@@ -168,11 +168,23 @@ impl SealedDelivery {
 }
 
 fn send(s: &mut TcpStream, bytes: &[u8]) -> Result<(), String> {
+    write_frame(
+        &mut crate::deadline_io::Timed::for_duration(s, Duration::from_secs(180)),
+        bytes,
+    )
+}
+fn write_frame(s: &mut impl Write, bytes: &[u8]) -> Result<(), String> {
     s.write_all(&(bytes.len() as u32).to_be_bytes())
         .and_then(|_| s.write_all(bytes))
         .map_err(|e| e.to_string())
 }
 fn receive(s: &mut TcpStream, limit: usize) -> Result<Vec<u8>, String> {
+    read_frame(
+        &mut crate::deadline_io::Timed::for_duration(s, Duration::from_secs(180)),
+        limit,
+    )
+}
+fn read_frame(s: &mut impl Read, limit: usize) -> Result<Vec<u8>, String> {
     let mut header = [0u8; 4];
     s.read_exact(&mut header).map_err(|e| e.to_string())?;
     let len = u32::from_be_bytes(header) as usize;
@@ -214,69 +226,63 @@ impl Mesh {
         let id = v.node_id;
         let listener = TcpListener::bind(&net.peers[&id].addr).map_err(|e| e.to_string())?;
         listener.set_nonblocking(true).map_err(|e| e.to_string())?;
-        let mut sockets = BTreeMap::new();
-        let start = Instant::now();
-        let retry = || -> Result<(), String> {
-            if start.elapsed() > Duration::from_secs(90) {
-                return Err("peer connection timeout".into());
-            }
-            std::thread::sleep(Duration::from_millis(40));
-            Ok(())
-        };
-        for (&i, peer) in net.peers.range(..id) {
-            let addr = peer.addr.parse().map_err(|_| "bad endpoint")?;
-            let mut s = loop {
-                if let Ok(s) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) {
-                    break s;
-                }
-                retry()?;
-            };
-            s.write_all(&id.to_be_bytes()).map_err(|e| e.to_string())?;
-            sockets.insert(i, s);
-        }
-        while sockets.len() + 1 < net.peers.len() {
-            match listener.accept() {
-                Ok((mut s, _)) => {
-                    s.set_nonblocking(false).map_err(|e| e.to_string())?;
-                    s.set_read_timeout(Some(Duration::from_secs(3)))
-                        .map_err(|e| e.to_string())?;
-                    let mut buf = [0; 4];
-                    s.read_exact(&mut buf).map_err(|e| e.to_string())?;
-                    let i = u32::from_be_bytes(buf);
-                    if i <= id || !net.peers.contains_key(&i) || sockets.insert(i, s).is_some() {
-                        return Err("unexpected peer".into());
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => retry()?,
-                Err(e) => return Err(e.to_string()),
-            }
-        }
+        let deadline = Instant::now() + Duration::from_secs(90);
         let key = MlDsa65PrivateKey::from_seed_bytes(*v.auth_sk_seed);
         let mut links = BTreeMap::new();
-        for (i, mut stream) in sockets {
+        // Bind both signed contributions to fresh nonces. An old authenticated
+        // hello cannot occupy an incoming slot, even on a repeated connection.
+        let handshake = |mut stream: TcpStream,
+                         outbound: Option<u32>,
+                         known: &BTreeMap<u32, Link>|
+         -> Result<(u32, Link), String> {
+            stream.set_nonblocking(false).map_err(|e| e.to_string())?;
             stream.set_nodelay(true).map_err(|e| e.to_string())?;
-            stream
-                .set_read_timeout(Some(Duration::from_secs(180)))
-                .map_err(|e| e.to_string())?;
-            stream
-                .set_write_timeout(Some(Duration::from_secs(180)))
-                .map_err(|e| e.to_string())?;
-            let ctx = |a, b| hash("MpcLink", &(Id::new(session), a, b));
+            let mut timed = crate::deadline_io::Timed::until(
+                &mut stream,
+                deadline.min(Instant::now() + Duration::from_secs(3)),
+            );
+            let i = if let Some(peer) = outbound {
+                timed
+                    .write_all(&id.to_be_bytes())
+                    .map_err(|e| e.to_string())?;
+                peer
+            } else {
+                let mut raw = [0; 4];
+                timed.read_exact(&mut raw).map_err(|e| e.to_string())?;
+                let peer = u32::from_be_bytes(raw);
+                if peer <= id || !net.peers.contains_key(&peer) || known.contains_key(&peer) {
+                    return Err("unexpected peer".into());
+                }
+                peer
+            };
+            let ours = Id::new(os_seeded_rng().random::<Hash>());
+            timed.write_all(&ours[..]).map_err(|e| e.to_string())?;
+            let mut theirs = [0; 32];
+            timed.read_exact(&mut theirs).map_err(|e| e.to_string())?;
+            let nonces = if id < i {
+                (ours, Id::new(theirs))
+            } else {
+                (Id::new(theirs), ours)
+            };
+            let link_id = Id::new(hash(
+                "MpcHandshake",
+                &(Id::new(session), id.min(i), id.max(i), nonces),
+            )?);
+            let ctx = |a, b| hash("MpcLink", &(link_id, a, b));
             let random = Zeroizing::new(os_seeded_rng().random::<Hash>());
             let sealed = io.seal(i, ctx(id, i)?, &*random)?;
-            let signed = |a, b, data: &[u8]| {
-                hash("MpcLinkProof", &(Id::new(session), a, b, Bytes::new(data)))
-            };
+            let signed =
+                |a, b, data: &[u8]| hash("MpcLinkProof", &(link_id, a, b, Bytes::new(data)));
             let sig = sign_threshold_vote(
                 id,
                 "MpcLinkProof",
                 &signed(id, i, &sealed)?,
                 key.raw_sk_bytes(),
             )?;
-            send(&mut stream, &sealed)?;
-            send(&mut stream, &sig)?;
-            let other = receive(&mut stream, 2048)?;
-            let signature = receive(&mut stream, 4096)?;
+            write_frame(&mut timed, &sealed)?;
+            write_frame(&mut timed, &sig)?;
+            let other = read_frame(&mut timed, 2048)?;
+            let signature = read_frame(&mut timed, 4096)?;
             verify_threshold_vote(
                 i,
                 "MpcLinkProof",
@@ -289,15 +295,55 @@ impl Mesh {
                 return Err("invalid link secret".into());
             }
             let derive = |a, b, x: &[u8], y: &[u8]| {
-                hash(
-                    "MpcLinkKey",
-                    &(Id::new(session), a, b, Bytes::new(x), Bytes::new(y)),
-                )
-                .map(Zeroizing::new)
+                hash("MpcLinkKey", &(link_id, a, b, Bytes::new(x), Bytes::new(y)))
+                    .map(Zeroizing::new)
             };
             let tx = derive(id, i, &*random, &remote)?;
             let rx = derive(i, id, &remote, &*random)?;
-            links.insert(i, Link { stream, tx, rx });
+            Ok((i, Link { stream, tx, rx }))
+        };
+        // Ascending dial order forms an acyclic dependency. Do not admit
+        // any socket until the complete peer handshake has succeeded.
+        for (&i, peer) in net.peers.range(..id) {
+            let addr = peer.addr.parse().map_err(|_| "bad endpoint")?;
+            loop {
+                let left = deadline
+                    .checked_duration_since(Instant::now())
+                    .ok_or("peer connection timeout")?;
+                if let Ok(stream) =
+                    TcpStream::connect_timeout(&addr, left.min(Duration::from_secs(2)))
+                {
+                    if let Ok((peer, link)) = handshake(stream, Some(i), &links) {
+                        links.insert(peer, link);
+                        break;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        while links.len() + 1 < net.peers.len() {
+            if Instant::now() >= deadline {
+                return Err("peer connection timeout".into());
+            }
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    if let Ok((peer, link)) = handshake(stream, None, &links) {
+                        links.insert(peer, link);
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Interrupted | std::io::ErrorKind::ConnectionAborted
+                    ) =>
+                {
+                    continue
+                }
+                Err(e) => return Err(e.to_string()),
+            }
         }
         Ok(Self {
             id,
@@ -432,7 +478,7 @@ pub struct StoredKey {
     #[cbor(key = 6)]
     full: Vec<u32>,
     #[cbor(key = 7)]
-    output: Id,
+    pub(crate) output: Id,
 }
 impl Drop for StoredKey {
     fn drop(&mut self) {
@@ -440,6 +486,20 @@ impl Drop for StoredKey {
     }
 }
 impl StoredKey {
+    #[cfg(test)]
+    pub(crate) fn test_issuer(chain: &str) -> Self {
+        let rho = Id::new([6; 32]);
+        let key = pk_encode(&rho, &[Poly::ZERO; K]);
+        Self {
+            chain: chain.into(),
+            key_id: Id::new(hash("IssuerKey", &Bytes::new(&key)).unwrap()),
+            transcript_root: Id::new([1; 32]),
+            roster: BTreeMap::from([(1, Id::new([4; 32]))]),
+            output: Id::new([2; 32]),
+            rho,
+            full: vec![0; K * 256],
+        }
+    }
     pub fn signing_transcript(
         &self,
         slot: Slot,
@@ -555,8 +615,9 @@ impl Network {
             request_digest: session,
             binding_digest: *plan.roster_root,
         };
-        v.record_authorized(start).await?;
         let mesh = Mesh::connect(self, &v.data, &io)?;
+        // No round, private input or plan vote precedes the durable start.
+        v.record_authorized(start).await?;
         let keys = self.peers.iter().map(|(&i, p)| (i, *p.auth)).collect();
         let actor = LocalMpcParticipant::new(
             node,

@@ -92,14 +92,25 @@ def run(directory):
             time.sleep(0.3)
         raise TimeoutError("timed out waiting for live process convergence")
 
+    def fetch_finalized(path):
+        # The edge can rotate to a validator still applying the same finality.
+        deadline = time.monotonic() + 12
+        while True:
+            try:
+                return fetch(edge, path)
+            except HTTPError as error:
+                if error.code not in (404, 503) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.2)
+
     def verify_status(status):
         height = status["anchor_height"]
-        packet = fetch(edge, f"/chain/threshold/finality/{height}")
+        packet = fetch_finalized(f"/chain/threshold/finality/{height}")
         suffix = []
         digest = status["simplex_digest_hex"]
         while digest != status["certified_digest_hex"]:
             assert len(suffix) < 512
-            block = fetch(edge, f"/chain/block/{height + 1 + len(suffix)}")
+            block = fetch_finalized(f"/chain/block/{height + 1 + len(suffix)}")
             suffix.append(block["simplex_block_cbor_hex"])
             digest = block["digest_hex"]
         bundle = dict(keys=keys, height=height, packet=packet.hex(), suffix=suffix, kind=status["type"],

@@ -8,6 +8,7 @@ pub mod chaos_sim;
 pub mod ceremony_net;
 pub mod consensus_node;
 pub mod finality_wire;
+mod deadline_io;
 pub mod gateway_edge;
 pub mod genesis;
 pub mod local_tbs;

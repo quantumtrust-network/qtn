@@ -34,7 +34,8 @@ pub const MAX_TX_HTTP_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_TX_CBOR_BYTES: usize = 1024 * 1024;
 
 fn body_limit(method: &str, path: &str, default: usize) -> usize {
-    if method == "POST"
+    if default == MAX_RPC_BODY_BYTES
+        && method == "POST"
         && matches!(
             path,
             "/rpc/tx"
@@ -68,7 +69,7 @@ pub(crate) fn read_http_request(
     stream: &mut TcpStream,
     max_body_bytes: usize,
 ) -> Result<SimpleHttpRequest, String> {
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+    let mut stream = crate::deadline_io::Timed::for_duration(stream, Duration::from_secs(5));
     let mut buf = Vec::with_capacity(2048);
     let mut chunk = [0u8; 2048];
     let header_end;
@@ -134,6 +135,9 @@ pub(crate) fn read_http_request(
         ));
     }
 
+    if buf.len() - header_end > content_length {
+        return Err("unexpected data after request".into());
+    }
     let mut body = buf[header_end..].to_vec();
     while body.len() < content_length {
         let remaining = content_length - body.len();
@@ -177,7 +181,7 @@ pub fn read_signer_status_request(stream: &mut TcpStream) -> bool {
 }
 
 /// Writes an HTTP/1.1 response with `Connection: close`.
-pub(crate) fn write_http_response(
+pub fn write_http_response(
     stream: &mut TcpStream,
     status: u16,
     reason: &str,
@@ -193,9 +197,10 @@ pub(crate) fn write_http_response(
         body.len(),
         env!("CARGO_PKG_VERSION")
     );
-    let _ = stream.write_all(header.as_bytes());
-    let _ = stream.write_all(body);
-    let _ = stream.flush();
+    let mut reply = crate::deadline_io::Timed::for_duration(stream, Duration::from_secs(5));
+    let _ = reply
+        .write_all(header.as_bytes())
+        .and_then(|_| reply.write_all(body));
 }
 
 pub(crate) fn write_json(
@@ -236,6 +241,38 @@ impl Drop for ValidatorRpcHandle {
     }
 }
 
+/// Bounded concurrency for all lightweight HTTP listeners. No thread
+/// creation per connection, no unbounded user-space accept queue.
+pub fn serve_http(
+    listener: TcpListener,
+    stop: &AtomicBool,
+    handler: impl Fn(&mut TcpStream) + Sync,
+) {
+    if listener.set_nonblocking(true).is_err() {
+        return;
+    }
+    thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !stop.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            if stream.set_nonblocking(false).is_ok() {
+                                handler(&mut stream);
+                            }
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(10))
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                        Err(_) => break,
+                    }
+                }
+            });
+        }
+    });
+}
+
 /// Spawns the `qtn-validator` HTTP/1.1 RPC server on `bind_addr`. With `archive`, finalized
 /// blocks older than the in-memory window and verifiable `QtnStateDb` / `MMB` proofs are served
 /// directly from the four-pillar [`QtnStorageEngine`](crate::storage_engine::QtnStorageEngine).
@@ -259,18 +296,9 @@ pub fn spawn_validator_rpc_server(
     let pk_hex = hex::encode(validator_pk.as_array());
 
     let join = thread::spawn(move || {
-        while !stop_bg.load(Ordering::SeqCst) {
-            match listener.accept() {
-                Ok((mut stream, _)) => {
-                    let _ = stream.set_nonblocking(false);
-                    handle_validator_rpc_connection(&mut stream, &state, archive.as_ref(), &pk_hex);
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(10));
-                }
-                Err(_) => break,
-            }
-        }
+        serve_http(listener, &stop_bg, |stream| {
+            handle_validator_rpc_connection(stream, &state, archive.as_ref(), &pk_hex)
+        });
     });
 
     Ok(ValidatorRpcHandle {
@@ -566,7 +594,8 @@ fn handle_validator_rpc_connection(
                     return;
                 }
             };
-            if let Some(a) = state.lock().unwrap().account_state(acct_id) {
+            let account = state.lock().unwrap().account_state(acct_id);
+            if let Some(a) = account {
                 write_json(
                     stream,
                     200,
@@ -736,38 +765,29 @@ fn handle_validator_rpc_connection(
                 );
                 return;
             };
-            let mut reply = None;
-            for (kind, key) in [
-                ("receipt", qtn_core::state_delta::receipt_state_key(id)),
-                ("pending", qtn_core::state_delta::syscall_state_key(id)),
-            ] {
-                let Some(anchored) =
-                    query_archive_blocking(archive, |tx| ArchiveRequest::ProveState(key, tx))
-                else {
-                    write_json(
-                        stream,
-                        503,
-                        "Unavailable",
-                        json!({"error":"state proof unavailable"}),
-                    );
-                    return;
-                };
-                if matches!(anchored.proof, QtnVerifiableStateProof::Inclusion { .. }) {
-                    let mut body = serialize_anchored_state_proof_json(&anchored);
-                    body["call_id"] = json!(id);
-                    body["type"] = json!(kind);
-                    reply = Some(body);
-                    break;
-                }
-            }
-            match reply {
-                Some(body) => write_json(stream, 200, "OK", body),
-                None => write_json(
+            let Some(proof) =
+                query_archive_blocking(archive, |tx| ArchiveRequest::OrderStatus(id, tx))
+            else {
+                write_json(
+                    stream,
+                    503,
+                    "Unavailable",
+                    json!({"error":"state proof unavailable"}),
+                );
+                return;
+            };
+            if let Some((kind, anchored)) = proof {
+                let mut body = serialize_anchored_state_proof_json(&anchored);
+                body["call_id"] = json!(id);
+                body["type"] = json!(kind);
+                write_json(stream, 200, "OK", body);
+            } else {
+                write_json(
                     stream,
                     404,
                     "Not Found",
                     json!({"error":"call not in current state"}),
-                ),
+                );
             }
         }
         ("GET", p) if p.starts_with("/rpc/state/proof/") => {
@@ -1006,6 +1026,7 @@ fn handle_validator_rpc_connection(
 
             let mut st = state.lock().unwrap();
             if let Err(e) = st.verify_passkey_tx(&tx) {
+                drop(st);
                 write_json(
                     stream,
                     400,
@@ -1016,6 +1037,7 @@ fn handle_validator_rpc_connection(
             }
             let digest_hex = hex::encode(tx.signing_digest());
             let inserted = st.submit_tx(tx);
+            drop(st);
             write_json(
                 stream,
                 202,
@@ -1521,5 +1543,16 @@ mod tests {
         gw.shutdown();
         rpc.shutdown();
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+}
+
+#[test]
+fn status_body_limit_cannot_be_raised_by_route() {
+    for route in ["/rpc/tx", "/chain/threshold", "/rpc/threshold/order"] {
+        assert_eq!(body_limit("POST", route, 0), 0);
+        assert_eq!(
+            body_limit("POST", route, MAX_RPC_BODY_BYTES),
+            MAX_TX_HTTP_BYTES
+        );
     }
 }

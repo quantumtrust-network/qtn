@@ -105,7 +105,7 @@ impl SigningBatch<'_> {
             || self.leaves.len() != slots.len()
             || self.paths.len() != slots.len()
             || self.tbs.is_empty()
-            || !(self.ctx.is_empty() || self.ctx == crate::committee::RESHARE_SELFTEST_SIG_CTX)
+            || !(self.ctx.is_empty() || self.ctx == crate::threshold::SELF_TEST_CTX)
             || *self.context.attempt.order.key_id != hash("IssuerKey", &Bytes::new(self.issuer))?
             || !self.shares.keys().copied().eq(1..=self.n() as u32)
             || !self.transport.keys().eq(self.shares.keys())
@@ -134,6 +134,15 @@ impl SigningBatch<'_> {
             );
         }
         Ok(challenges)
+    }
+    /// Validate all public inputs before the vault reserves or consumes any slot.
+    pub fn preflight(&self, sender: u32) -> Result<(), String> {
+        self.challenges(sender)?;
+        self.pos(sender).profile()?;
+        for ek in self.transport.values() {
+            qtn_zk::validate_ml_kem_768_ek(ek)?;
+        }
+        Ok(())
     }
     fn core(&self, sender: u32, commitments: &[Id]) -> Result<Hash, String> {
         hash(
@@ -477,6 +486,12 @@ fn sender_proves_and_recipient_opens_only_its_directed_share() {
         shares: &shares,
         transport: &transport,
     };
+    b.preflight(1).unwrap();
+    b.ctx = crate::threshold::SELF_TEST_CTX;
+    b.preflight(1).unwrap();
+    b.ctx = crate::committee::RESHARE_SELFTEST_SIG_CTX;
+    assert!(b.preflight(1).is_err());
+    b.ctx = crate::threshold::SELF_TEST_CTX;
     let out = b
         .send(1, secret, vec![nonce], &Zeroizing::new(sk.into_bytes()))
         .unwrap();
@@ -489,4 +504,75 @@ fn sender_proves_and_recipient_opens_only_its_directed_share() {
         .is_err());
     b.tbs = b"substituted";
     assert!(b.receive(&out.header, msg, &issuer, &dk).is_err());
+}
+
+#[test]
+fn both_issuer_tests_preflight_before_nonce_consumption() {
+    use crate::{
+        committee::ThresholdKeySlot as Slot,
+        threshold::{AttemptContext, OrderContext, SELF_TEST_CTX},
+    };
+    for (slot, n) in [(Slot::Root, 16u32), (Slot::Ica, 13u32)] {
+        let issuer = [5; PK_BYTES];
+        let z = Id::new([0; 32]);
+        let order = OrderContext {
+            version: 21,
+            chain_id: "self-test".into(),
+            key_slot: slot,
+            key_id: Id::new(hash("IssuerKey", &Bytes::new(&issuer)).unwrap()),
+            call_id: 9,
+            enqueued_height: 1,
+            expires_at_height: 151,
+            request_digest: z,
+        };
+        let attempt = AttemptContext {
+            order,
+            exec_epoch: 1,
+            roster_root: z,
+            attempt: 0,
+            authorization_id: z,
+            policy_version: 21,
+        };
+        let context = BatchContext {
+            attempt,
+            bundle_id: 42,
+            manifest_root: z,
+            batch_idx: 0,
+            slot_indices: vec![0],
+            mpc_material_root: z,
+        };
+        let shares: Headers = (1..=n).map(|i| (i, z)).collect();
+        let ek = qtn_zk::ml_kem_768_keygen_from_seed([1; 32], [2; 32]).0;
+        let transport = (1..=n).map(|i| (i, ByteBuf::from(ek.to_vec()))).collect();
+        let leaves: Vec<_> = (0..18)
+            .map(|slot| SlotLeaf {
+                slot,
+                w1: ByteArray::new([0; W1_BYTES]),
+                nonces: shares.clone(),
+            })
+            .collect();
+        let tree = SlotLeaf::tree(&leaves).unwrap();
+        let paths = [tree.path(0).unwrap()];
+        let mut batch = SigningBatch {
+            context: &context,
+            width: 1,
+            slots_root: tree.root(),
+            leaves: &leaves[..1],
+            paths: &paths,
+            issuer: &issuer,
+            tbs: &[1; 32],
+            ctx: SELF_TEST_CTX,
+            shares: &shares,
+            transport: &transport,
+        };
+        batch.preflight(n).unwrap();
+        batch.ctx = b"";
+        batch.preflight(n).unwrap();
+        batch.ctx = crate::committee::RESHARE_SELFTEST_SIG_CTX;
+        assert!(batch.preflight(n).is_err());
+        batch.ctx = SELF_TEST_CTX;
+        let wrong = [tree.path(1).unwrap()];
+        batch.paths = &wrong;
+        assert!(batch.preflight(n).is_err());
+    }
 }

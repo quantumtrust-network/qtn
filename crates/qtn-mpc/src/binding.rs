@@ -113,6 +113,9 @@ impl Freeze {
         {
             return Err("invalid frozen transcript".into());
         }
+        for commitment in self.commitments.values().flatten() {
+            let _ = qtn_zk::poseidon::bytes_to_digest(commitment)?;
+        }
         hash(
             "BindFreeze",
             &(
@@ -355,6 +358,9 @@ fn missing_dealer_or_adaptive_change_does_not_pass_freeze() {
         coins: p.iter().map(|&id| (id, z)).collect(),
     };
     let digest = f.digest().unwrap();
+    f.commitments.get_mut(&1).unwrap()[0] = Id::new([255; 32]);
+    assert!(f.digest().is_err());
+    f.commitments.get_mut(&1).unwrap()[0] = z;
     f.participants.pop();
     assert!(f.digest().is_err());
     f.participants.push(9);

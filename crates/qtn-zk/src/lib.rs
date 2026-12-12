@@ -448,6 +448,7 @@ mod tests {
         let t1 = Instant::now();
         verify_vetkd_ciphertext(&stmt, &proof).unwrap();
         let verify_ms = t1.elapsed().as_millis();
+        crate::vetkd_ct_air::check_inner_encoding(&stmt, &proof);
         eprintln!(
             "VetKdCiphertextAir (tight ||(r,e1)||_inf <= 3): proof={} B, prove={} ms, verify={} ms",
             proof.len(),

@@ -263,6 +263,10 @@ impl HeaderClaim {
         ))
     }
 }
+/// A signed proof can itself fill 512 KiB. Leave room for the authenticated
+/// input, output, paths and votes, below the 1 MiB transaction cap.
+pub const MAX_FRAUD_EVIDENCE_BYTES: usize = qtn_zk::threshold::MAX_PROOF + 256 * 1024;
+
 pub struct Verdict {
     pub id: Id,
     pub culprit: AccountId,
@@ -275,7 +279,7 @@ impl HeaderEvidence {
         history: &History,
         bytes: &[u8],
     ) -> Result<Verdict, String> {
-        let report: Self = decode(bytes, crate::committee::MAX_RESHARE_PAYLOAD_BYTES)?;
+        let report: Self = decode(bytes, MAX_FRAUD_EVIDENCE_BYTES)?;
         report.evaluate(chain, height, history)
     }
     fn evaluate(&self, chain: &str, height: u64, history: &History) -> Result<Verdict, String> {
@@ -465,7 +469,7 @@ impl FraudEvidence {
         history: &History,
         bytes: &[u8],
     ) -> Result<Verdict, String> {
-        let evidence: Self = decode(bytes, crate::committee::MAX_RESHARE_PAYLOAD_BYTES)?;
+        let evidence: Self = decode(bytes, MAX_FRAUD_EVIDENCE_BYTES)?;
         let (anchor, left, right, session_seed, proof, subject) = match evidence {
             Self::Signing { header } => return header.evaluate(chain, height, history),
             Self::InvalidShareProof {

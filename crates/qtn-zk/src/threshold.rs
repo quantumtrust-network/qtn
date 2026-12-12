@@ -174,9 +174,11 @@ impl Relation {
     }
 }
 
-pub(crate) fn strict_postcard<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, postcard::Error> {
+pub(crate) fn strict_postcard<T: DeserializeOwned + Serialize>(
+    bytes: &[u8],
+) -> Result<T, postcard::Error> {
     let (v, rest) = postcard::take_from_bytes(bytes)?;
-    if !rest.is_empty() {
+    if !rest.is_empty() || postcard::to_allocvec(&v)? != bytes {
         return Err(postcard::Error::DeserializeBadEncoding);
     }
     Ok(v)
@@ -339,7 +341,8 @@ pub(crate) fn signed_mismatch<E: std::fmt::Debug>(
 ) -> Result<bool, String> {
     use p3_uni_stark::{InvalidProofShapeError as Shape, VerificationError as Error};
     if bytes.len() > MAX_PROOF {
-        return Err("oversized evidence".into());
+        // Callers authenticate the exact proof digest and its statement first.
+        return Ok(true);
     }
     let Ok(proof) = strict_postcard::<crate::stark_config::QtnStarkProof>(bytes) else {
         return Ok(true);

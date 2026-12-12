@@ -9119,11 +9119,62 @@ mod tests {
             Some(&alice_sk),
             None,
         );
+        let before =
+            crate::stable_codec::to_canonical_compact_vec(&chain.export_ledger_snapshot()).unwrap();
+        let credit = |amount| crate::system_ops::SystemOp::FaucetCredit {
+            account: alice,
+            opening: None,
+            add_bond_uqtn: 0,
+            add_liquid_uqtn: amount,
+            add_gas: 0,
+        };
+        assert!(chain
+            .prepare_simplex_block(
+                proposer,
+                chain.height + 1,
+                1_700_000_000_000,
+                1,
+                [7; 32],
+                vec![credit(1), credit(u64::MAX)],
+                vec![]
+            )
+            .is_err());
+        assert_eq!(
+            before,
+            crate::stable_codec::to_canonical_compact_vec(&chain.export_ledger_snapshot()).unwrap()
+        );
+        let mut invalid = tx.clone();
+        invalid.nonce = 999;
+        assert!(chain
+            .prepare_simplex_block(
+                proposer,
+                chain.height + 1,
+                1_700_000_000_000,
+                1,
+                [7; 32],
+                vec![credit(1)],
+                vec![invalid]
+            )
+            .is_err());
+        assert_eq!(
+            before,
+            crate::stable_codec::to_canonical_compact_vec(&chain.export_ledger_snapshot()).unwrap()
+        );
         let prepared = chain
-            .prepare_simplex_block(proposer, chain.height + 1, 1_700_000_000_000, 1, [7u8; 32], Vec::new(), vec![tx])
+            .prepare_simplex_block(
+                proposer,
+                chain.height + 1,
+                1_700_000_000_000,
+                1,
+                [7u8; 32],
+                Vec::new(),
+                vec![tx],
+            )
             .unwrap();
         assert!(prepared.state_delta().accounts.contains_key(&alice));
-        let (blk, _delta) = chain.finalize_prepared_simplex_block(prepared, None).unwrap();
+        let (blk, _delta) = chain
+            .finalize_prepared_simplex_block(prepared, None)
+            .unwrap();
 
         let anchor = chain.export_genesis_static_anchor();
         let kv_map = chain.build_standalone_v8_kv_map().unwrap();
@@ -9142,6 +9193,12 @@ mod tests {
             .unwrap_err()
             .contains("threshold accounting"));
         restored.vetkd_mpk = chain.vetkd_mpk.clone();
+        let mut changed = anchor.clone();
+        changed.vetkd_mpk.rho_ibe[0] ^= 1;
+        assert!(restored
+            .restore_from_state_entries(&changed, blk.header_hash(), kv_map.clone())
+            .is_err());
+        assert_eq!(restored.vetkd_mpk, chain.vetkd_mpk);
         restored
             .restore_from_state_entries(&anchor, blk.header_hash(), kv_map)
             .unwrap();

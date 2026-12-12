@@ -568,6 +568,18 @@ pub struct QtnConsensusState {
     entropy_key: Zeroizing<[u8; 32]>,
 }
 
+fn transient_proposal_error(err: &str) -> bool {
+    [
+        "BLOCK_GAS_LIMIT_EXCEEDED",
+        "GAS_WINDOW_MINT_CAP_EXCEEDED",
+        "BLOCK_RATE_LIMITED",
+        "SIGNING_DISPUTE_STILL_OPEN",
+        "UNBOND_COOLDOWN_ACTIVE",
+    ]
+    .iter()
+    .any(|e| err.contains(e))
+}
+
 impl QtnConsensusState {
     pub fn new(template: QtnGenesisTemplate, scheme: MlDsa65SimplexScheme) -> Self {
         let genesis_digest = template.genesis_digest();
@@ -968,6 +980,16 @@ impl QtnConsensusState {
             )
         };
         let height = snap.height.checked_add(1).ok_or("height overflow")?;
+        let bonded: BTreeSet<_> = snap
+            .accounts
+            .iter()
+            .filter(|a| a.locked_bond_uqtn >= qtn_core::chain_kernel::MIN_L2_SIGNER_BOND_UQTN)
+            .map(|a| a.account_id)
+            .collect();
+        let eligible = |(id, mut reg): (AccountId, qtn_core::committee::L2SignerRegistration)| {
+            reg.active &= bonded.contains(&id);
+            (id, reg)
+        };
         if let qtn_core::threshold::Action::AuthorizeCommitteeSelfTest { grant } = &cmd.action {
             let slot = grant.target.slot;
             if cmd.call_id != 0
@@ -984,7 +1006,7 @@ impl QtnConsensusState {
                 .iter()
                 .find(|(s, _)| *s == slot)
                 .ok_or("missing committee")?;
-            let regs = snap.l2_signers.iter().cloned().collect();
+            let regs = snap.l2_signers.iter().cloned().map(eligible).collect();
             grant.verify(
                 &snap.chain_id,
                 height,
@@ -1018,6 +1040,7 @@ impl QtnConsensusState {
                 .iter()
                 .filter(|(k, _)| members.contains(k))
                 .cloned()
+                .map(eligible)
                 .collect();
             let roster = qtn_core::threshold::Roster {
                 state: committee,
@@ -1065,6 +1088,25 @@ impl QtnConsensusState {
         Ok(true)
     }
 
+    fn check_order_capacity(
+        &self,
+        order: &qtn_core::threshold::GatewayOrder,
+    ) -> Result<(), String> {
+        for tx in std::iter::once(&order.request).chain(&order.fee) {
+            if self.order_pool.values().any(|other| {
+                std::iter::once(&other.request)
+                    .chain(&other.fee)
+                    .any(|t| t.sender == tx.sender && t.nonce == tx.nonce)
+            }) {
+                return Err("conflicting queued order nonce".into());
+            }
+        }
+        if self.order_pool.len() >= 64 {
+            return Err("gateway queue full".into());
+        }
+        Ok(())
+    }
+
     pub fn submit_gateway_order(
         state: &Mutex<Self>,
         order: qtn_core::threshold::GatewayOrder,
@@ -1075,9 +1117,7 @@ impl QtnConsensusState {
             if st.order_pool.contains_key(&id) {
                 return Ok(false);
             }
-            if st.order_pool.len() >= 64 {
-                return Err("gateway queue full".into());
-            }
+            st.check_order_capacity(&order)?;
             let pk = st
                 .scheme
                 .signing_key()
@@ -1126,9 +1166,7 @@ impl QtnConsensusState {
         if st.order_pool.contains_key(&id) {
             return Ok(false);
         }
-        if st.order_pool.len() >= 64 {
-            return Err("gateway queue full".into());
-        }
+        st.check_order_capacity(&order)?;
         st.order_pool.insert(id, order);
         Ok(true)
     }
@@ -1246,11 +1284,7 @@ impl QtnConsensusState {
                                     .unwrap_or(0)
                                     .saturating_add(1);
                                 let is_future_nonce = tx.nonce > expected_nonce;
-                                let is_transient_limit = err.contains("BLOCK_GAS_LIMIT_EXCEEDED")
-                                    || err.contains("GAS_WINDOW_MINT_CAP_EXCEEDED")
-                                    || err.contains("BLOCK_RATE_LIMITED")
-                                    || err.contains("SIGNING_DISPUTE_STILL_OPEN")
-                                    || err.contains("UNBOND_COOLDOWN_ACTIVE");
+                                let is_transient_limit = transient_proposal_error(&err);
                                 if on_finalized_tip && !is_future_nonce && !is_transient_limit {
                                     permanently_rejected.insert(d);
                                 } else {
@@ -1351,7 +1385,9 @@ impl QtnConsensusState {
                     work.push(right);
                     work.push(group);
                 }
-                Err(_) if parent_digest == self.tip_digest => stale.extend(group),
+                Err(err) if parent_digest == self.tip_digest && !transient_proposal_error(&err) => {
+                    stale.extend(group)
+                }
                 Err(_) => {}
             }
         }
@@ -1815,18 +1851,21 @@ impl QtnConsensusState {
             });
             // Also sweep any mempool txs whose nonce has been consumed by the newly committed state
             // (including losers of same-nonce races on non-proposing validators).
-            if !self.mempool.is_empty() {
+            if !self.mempool.is_empty() || !self.order_pool.is_empty() {
                 let acct_nonces: BTreeMap<AccountId, u64> = self
                     .canonical_snapshot
                     .accounts
                     .iter()
                     .map(|a| (a.account_id, a.tx_nonce))
                     .collect();
+                self.order_pool.retain(|_, order| {
+                    std::iter::once(&order.request)
+                        .chain(&order.fee)
+                        .all(|t| acct_nonces.get(&t.sender).is_some_and(|&n| t.nonce > n))
+                });
                 let mut stale = Vec::new();
                 self.mempool.retain(|t| {
-                    let is_stale = acct_nonces
-                        .get(&t.sender)
-                        .is_some_and(|&n| t.nonce <= n);
+                    let is_stale = acct_nonces.get(&t.sender).is_some_and(|&n| t.nonce <= n);
                     if is_stale {
                         stale.push(t.signing_digest());
                     }
@@ -1884,6 +1923,11 @@ pub enum ArchiveRequest {
     Info(u64, oneshot::Sender<Option<FinalizedBlockInfo>>),
     /// Atomically anchored verifiable `QtnStateDb` proof (`KeyValueProof` or `ExclusionProof`).
     ProveState([u8; 32], oneshot::Sender<Option<AnchoredStateProof>>),
+    /// Both lookups run in one read-queue turn, with no intervening commit.
+    OrderStatus(
+        u64,
+        oneshot::Sender<Option<Option<(&'static str, AnchoredStateProof)>>>,
+    ),
     ThresholdProofs(
         qtn_core::committee::ThresholdKeySlot,
         u64,
@@ -2795,6 +2839,25 @@ where
                         let participants = state.lock().unwrap().scheme.participants().len();
                         reply.send_lossy(archived_info(&store, height, participants).await);
                     }
+                    ArchiveRequest::OrderStatus(id, reply) => {
+                        let status = async {
+                            for (kind, key) in [
+                                ("receipt", qtn_core::state_delta::receipt_state_key(id)),
+                                ("pending", qtn_core::state_delta::syscall_state_key(id)),
+                            ] {
+                                let proof = store.prove_state_key_anchored(&key).await.ok()?;
+                                if matches!(
+                                    proof.proof,
+                                    crate::storage_engine::QtnVerifiableStateProof::Inclusion { .. }
+                                ) {
+                                    return Some(Some((kind, proof)));
+                                }
+                            }
+                            Some(None)
+                        }
+                        .await;
+                        reply.send_lossy(status);
+                    }
                     ArchiveRequest::ThresholdProofs(slot, id, reply) => {
                         reply.send_lossy(store.threshold_proofs(slot, id).await.ok());
                     }
@@ -3676,10 +3739,27 @@ mod tests {
         assert_eq!(b1.txs.len(), 1);
         assert_eq!(b1.txs[0].nonce, 1);
         assert_eq!(st.mempool.len(), 2, "future nonce 2 must NOT be evicted");
+        // A different proposer already consumed the request or payer nonce.
+        // No local proposal retry is needed to free either queue position.
+        let order = |request, fee| qtn_core::threshold::GatewayOrder { request, fee };
+        st.order_pool.insert([1; 32], order(burn(1, 9), None));
+        assert!(st.check_order_capacity(&order(burn(1, 8), None)).is_err());
+        assert!(st
+            .check_order_capacity(&order(burn(3, 8), Some(burn(1, 4))))
+            .is_err());
+        st.order_pool
+            .insert([2; 32], order(burn(3, 8), Some(burn(1, 4))));
+        assert!(transient_proposal_error("BLOCK_GAS_LIMIT_EXCEEDED"));
+        assert!(!transient_proposal_error("invalid signature"));
         let c1 = finalization_certificate(&schemes, &b1, d1);
         st.try_commit_finalization(0, 1, d1, c1).unwrap();
+        assert!(st.order_pool.is_empty());
         assert_eq!(st.mempool.len(), 1);
-        assert_eq!(st.mempool_seen.len(), 1, "finalized tx 1 must leave mempool_seen");
+        assert_eq!(
+            st.mempool_seen.len(),
+            1,
+            "finalized tx 1 must leave mempool_seen"
+        );
 
         let ctx2 = SimplexContext {
             round: Round::new(Epoch::new(0), View::new(2)),
@@ -3688,7 +3768,10 @@ mod tests {
         };
         let (d2, b2) = st.build_proposal(&ctx2).expect("block 2");
         assert_eq!(b2.txs.len(), 1);
-        assert_eq!(b2.txs[0].nonce, 2, "preserved future nonce 2 now executes cleanly");
+        assert_eq!(
+            b2.txs[0].nonce, 2,
+            "preserved future nonce 2 now executes cleanly"
+        );
         let c2 = finalization_certificate(&schemes, &b2, d2);
         st.try_commit_finalization(0, 2, d2, c2).unwrap();
         assert!(st.mempool.is_empty() && st.mempool_seen.is_empty());

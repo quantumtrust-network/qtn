@@ -11,6 +11,7 @@ use qtn_zk::{
 };
 
 const FIRST_NONCE: u8 = 1;
+pub(super) const ALLOCATION: u8 = 19;
 const FIRST_DELIVERY: u8 = 32;
 const MAX_BUNDLES: usize = 32;
 const MAX_DISPUTE_BATCHES: usize = 1024;
@@ -118,12 +119,13 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         Ok(())
     }
     pub(super) async fn discard_interrupted(&mut self) -> Result<(), String> {
+        self.retire_allocations(None).await?;
         let meta = self.vault_meta.as_ref().ok_or("missing vault")?;
         let keys: Vec<_> = meta
             .keys()
             .cloned()
             .filter(|k| {
-                (FIRST_NONCE..FIRST_DELIVERY).contains(&k.prefix())
+                (FIRST_NONCE..=ALLOCATION).contains(&k.prefix())
                     && self.is_bundle_consumed(k.value())
             })
             .collect();
@@ -160,7 +162,7 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
             || meta.keys().any(|k| k.prefix() > 0 && k.value() == bundle)
             || meta
                 .keys()
-                .filter(|k| (FIRST_NONCE..FIRST_DELIVERY).contains(&k.prefix()))
+                .filter(|k| (FIRST_NONCE..ALLOCATION).contains(&k.prefix()))
                 .count()
                 + 18
                 > MAX_BUNDLES * 18
@@ -206,6 +208,126 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         self.sync_material(meta).await
     }
 
+    /// Journal the lifetime before releasing an allocation vote, including
+    /// holders that will never be selected as senders or MPC participants.
+    pub(crate) async fn assign_bundle(
+        &mut self,
+        bundle: u64,
+        order: &qtn_core::threshold::OrderContext,
+    ) -> Result<(), String> {
+        let k = U64::new(ALLOCATION, bundle);
+        let data = [
+            order.expires_at_height.to_be_bytes().as_slice(),
+            order.key_id.as_slice(),
+            order.request_digest.as_slice(),
+        ]
+        .concat();
+        let meta = self.vault_meta.as_ref().ok_or("missing vault")?;
+        if let Some(old) = meta.get(&k) {
+            if *self.data.open_material(&k, b"Allocation", old)? != data {
+                return Err("conflicting bundle assignment".into());
+            }
+            return Ok(());
+        }
+        let sealed = self.data.seal_material(&k, b"Allocation", &data)?;
+        let mut meta = self.take_vault_meta()?;
+        meta.put(k, sealed);
+        self.sync_material(meta).await
+    }
+
+    /// None means cold recovery. No runtime state can authorize continuation.
+    pub(super) async fn retire_allocations(&mut self, height: Option<u64>) -> Result<(), String> {
+        let meta = self.vault_meta.as_ref().ok_or("missing vault")?;
+        let mut retired = Vec::new();
+        for k in meta.keys().filter(|k| k.prefix() == ALLOCATION) {
+            let raw = self.data.open_material(
+                k,
+                b"Allocation",
+                meta.get(k).ok_or("missing allocation")?,
+            )?;
+            if raw.len() != 72 {
+                return Err("corrupt allocation".into());
+            }
+            let until = u64::from_be_bytes(raw[..8].try_into().unwrap());
+            if height.is_none_or(|h| h >= until) {
+                retired.push((
+                    k.value(),
+                    raw[8..40].try_into().unwrap(),
+                    raw[40..].try_into().unwrap(),
+                ));
+            }
+        }
+        for (bundle, key, request) in retired {
+            self.close_bundle(bundle, key, request).await?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn close_bundle(
+        &mut self,
+        bundle: u64,
+        key_id: Hash,
+        request_digest: Hash,
+    ) -> Result<(), String> {
+        let mut frame = ConsumedNonceFrame {
+            kind: NonceTombstoneKind::Reserve,
+            key_slot: self.data.key_slot,
+            epoch: self.data.epoch,
+            primary_id: bundle,
+            sub_slot: 0,
+            bitmap: 0,
+            key_id,
+            request_digest,
+            binding_digest: hash(
+                "RetireBundle",
+                &(Id::new(key_id), bundle, Id::new(request_digest)),
+            )?,
+        };
+        if let Some(last) = self.latest_reservation(&frame) {
+            if last.request_digest != request_digest {
+                return Err("wrong bundle assignment".into());
+            }
+            if last.kind == NonceTombstoneKind::Close {
+                return Ok(());
+            }
+            frame.sub_slot = last.sub_slot;
+        } else {
+            self.record_authorized(frame).await?;
+        }
+        frame.kind = NonceTombstoneKind::Close;
+        frame.bitmap = ALL_SLOTS;
+        self.record_authorized(frame).await?;
+        Ok(())
+    }
+
+    /// After reservation, only the immediate successor of a durable decision
+    /// may use still-sealed slots. The worker additionally checks L1 rejection.
+    pub(crate) fn check_preparation(
+        &self,
+        key_id: Hash,
+        m: &Manifest,
+        batch: u32,
+    ) -> Result<(), String> {
+        let slots = qtn_zk::threshold::batch_slots(self.data.key_slot.tag_byte(), m.width, batch)?;
+        if !m.holders.contains(&self.data.node_id) {
+            return Err("unheld bundle".into());
+        }
+        if self.is_bundle_consumed(m.bundle_id) {
+            let last = self
+                .journal_index
+                .reservations
+                .get(&(self.data.key_slot, key_id, self.data.epoch, m.bundle_id))
+                .ok_or("missing prior decision")?;
+            if last.kind != NonceTombstoneKind::Decision
+                || last.sub_slot.checked_add(1) != Some(batch)
+                || last.bitmap != (1u32 << slots[0]) - 1
+            {
+                return Err("closed, stale or noncontiguous batch".into());
+            }
+        }
+        self.check_slots(key_id, m, slots)
+    }
+
     /// Check every authenticated envelope before voting to allocate this manifest.
     /// Do not retain an opening or mark it reusable after a restart.
     pub(crate) fn check_bundle(&self, key_id: Hash, m: &Manifest) -> Result<(), String> {
@@ -213,9 +335,18 @@ impl<E: StorageContext> IsolatedSignerVault<E> {
         if self.is_bundle_consumed(m.bundle_id) || !m.holders.contains(&self.data.node_id) {
             return Err("spent or unheld bundle".into());
         }
+        self.check_slots(key_id, m, 0..18)
+    }
+    fn check_slots(
+        &self,
+        key_id: Hash,
+        m: &Manifest,
+        slots: impl IntoIterator<Item = u8>,
+    ) -> Result<(), String> {
+        self.check_not_poisoned()?;
         let meta = self.vault_meta.as_ref().ok_or("missing vault")?;
         let aad = bundle_context(key_id, m)?;
-        for i in 0..18 {
+        for i in slots {
             let k = nonce_key(m.bundle_id, i);
             let data = meta.get(&k).ok_or("missing offline slot")?;
             if self.data.open_material(&k, &aad, data)?.len() != OPENING_SIZE {
@@ -426,6 +557,31 @@ fn sealed_slots_and_individual_complaints_survive_only_their_windows() {
             IsolatedSignerVault::open_with_rounds(ctx.child("recover"), "store", b"secret", 50)
                 .await
                 .unwrap();
+        let order = OrderContext {
+            version: 21,
+            chain_id: "store".into(),
+            key_slot: slot,
+            key_id: id,
+            call_id: 7,
+            enqueued_height: 1,
+            expires_at_height: 151,
+            request_digest: id,
+        };
+        for bundle in [18, 19] {
+            v.assign_bundle(bundle, &order).await.unwrap();
+            let mut changed = order.clone();
+            changed.request_digest = Id::new([77; 32]);
+            assert!(v.assign_bundle(bundle, &changed).await.is_err());
+        }
+        v.close_bundle(18, *id, *id).await.unwrap();
+        assert!(v.is_bundle_consumed(18));
+        assert!(!v.is_bundle_consumed(19));
+        assert!(v
+            .vault_meta
+            .as_ref()
+            .unwrap()
+            .get(&U64::new(ALLOCATION, 18))
+            .is_none());
         let reserve = ConsumedNonceFrame {
             kind: NonceTombstoneKind::Reserve,
             key_slot: slot,
@@ -448,6 +604,17 @@ fn sealed_slots_and_individual_complaints_survive_only_their_windows() {
         let slots = v.take_nonces(sent, &manifest, &[0, 1]).await.unwrap();
         assert_eq!(slots[1].coeffs, vec![1; 1280]);
         assert!(v.take_nonces(sent, &manifest, &[0, 1]).await.is_err());
+        assert!(v.check_preparation(*id, &manifest, 1).is_err());
+        v.record_authorized(ConsumedNonceFrame {
+            kind: NonceTombstoneKind::Decision,
+            ..sent
+        })
+        .await
+        .unwrap();
+        v.check_preparation(*id, &manifest, 1).unwrap();
+        assert!(v.check_preparation(*id, &manifest, 0).is_err());
+        assert!(v.check_preparation(*id, &manifest, 2).is_err());
+        assert!(v.check_preparation(*id, &changed, 1).is_err());
         let s = SigningAttempt {
             manifest,
             senders: vec![],
@@ -521,6 +688,13 @@ fn sealed_slots_and_individual_complaints_survive_only_their_windows() {
         changed.path.clear();
         assert!(v.open_complaint(&s, id, &changed).is_err());
         v.checkpoint(151, [9; 32], 0, [1; 32]).await.unwrap();
+        assert!(v.is_bundle_consumed(19));
+        assert!(v
+            .vault_meta
+            .as_ref()
+            .unwrap()
+            .get(&U64::new(ALLOCATION, 19))
+            .is_none());
         assert!(v.open_complaint(&s, id, delivery).is_err());
         assert!(v
             .vault_meta

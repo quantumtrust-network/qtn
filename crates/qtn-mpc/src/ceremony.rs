@@ -812,14 +812,31 @@ impl<T: MpcTransport> LocalMpcParticipant<T> {
                         .map(|_| self.rng.random::<Hash>())
                         .collect::<Vec<_>>(),
                 );
+                // Freeze both directions before either endpoint sees the other
+                // contribution. Never broadcast the shared pair material.
+                let session = Id::new(self.session);
+                let commit =
+                    |a: u32, b: u32, x: &[u8]| hash("PairCommit", &(session, a, b, Bytes::new(x)));
+                let commitments = self
+                    .ids
+                    .iter()
+                    .zip(mine.iter())
+                    .map(|(&j, x)| commit(self.id, j, x).map(|d| Zeroizing::new(d.to_vec())))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let fixed = self.exchange(21, 10, commitments)?;
+                if fixed.iter().any(|d| d.len() != 32) {
+                    return Err("bad pair commitment".into());
+                }
                 let incoming = self.exchange(
                     21,
                     9,
                     mine.iter().map(|s| Zeroizing::new(s.to_vec())).collect(),
                 )?;
                 let mut roots = Vec::new();
-                for ((&j, own), remote) in self.ids.iter().zip(mine.iter()).zip(incoming) {
-                    if remote.len() != 32 {
+                for (((&j, own), remote), expected) in
+                    self.ids.iter().zip(mine.iter()).zip(incoming).zip(fixed)
+                {
+                    if remote.len() != 32 || commit(j, self.id, &remote)? != expected.as_slice() {
                         return Err("invalid pair contribution".into());
                     }
                     if j == self.id {
