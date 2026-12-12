@@ -25,7 +25,7 @@ QuantumTrust Network is designed as a **self-sustaining, sovereign post-quantum 
 
 ### 1.1 WebPKI Compliance Alignment (Chrome 2027 CQRP & CA/B BR)
 
-Following Chrome's December 3, 2026 announcement that it will stop trusting ECDSA `P-256` CA keys from March 15, 2027 and CA/Browser Forum maximum TLS validity reductions (`200d → 100d in March 2027 → 47d in March 2029`), `qtn-core v0.5.0` enforces:
+Following Chrome's MTC-only [Chrome Quantum-resistant Root Program (`CQRP`) Policy v1.0.0](https://googlechrome.github.io/chromerootprogram/cqrp/policy/) (`2026-12-04`), Chrome Root Program Policy v1.8's **`2027-03-15`** automation and dedicated `serverAuth` milestones, and CA/Browser Forum maximum TLS validity reductions (`200d → 100d in March 2027 → 47d in March 2029`), `qtn-core v0.5.0` enforces:
 - **Pure EKU isolation**: Dedicated `CertProfile::EndEntityTlsServer` (`id-kp-serverAuth` only) and `CertProfile::EndEntitySmime` (`id-kp-emailProtection` only), rejecting mixed EKU leaf certs.
 - **Unforgeable `<= 100-day` expiry**: Leaf certificates default to **90 days** (`3,888,000` 2s blocks; CQRP short-lived profile constant = 7 days). `expires_at_height` is committed inside `CtCertRecord::leaf_hash()`, and `verify_for_chrome_cqrs` checks both `lifetime <= 100d` and `tree_head.finalized_block_height <= expires_at_height`.
 - **CA/B BR §7.1 serial entropy**: 16-byte positive serial numbers carrying **126 bits** of CSPRNG output (floor: 64). Gateway-issued certificates use the gateway CSPRNG; certificates requested by on-chain transactions derive their serial from the block proposer's CSPRNG seed (`SHA3-256("QTN-TX-SERIAL-V7|" || block_entropy || tx_index)`), unpredictable before the block and reproducible when the block is replayed.

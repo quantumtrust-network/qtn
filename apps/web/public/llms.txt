@@ -18,7 +18,7 @@
 ## Architecture & Dual-Root Model
 
 - **Track B** lets applications test agent identity (PQ-ICCSA), service credentials and experimental PQ-vetKD with a separately configured trust root.
-- **Track A** targets public WebPKI with ACME v2, serverAuth-only profiles and revocation lists. Browser root inclusion and independent audits are outstanding. The 15 March 2027 automation milestone in the [Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy/) is separate from QTN’s roadmap.
+- **Track A** targets public WebPKI with ACME v2, serverAuth-only profiles and revocation lists. Browser root inclusion and independent audits are outstanding. Both the 15 March 2027 automation milestone in the [Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy/) and the MTC requirements in the [Chrome Quantum-resistant Root Program Policy](https://googlechrome.github.io/chromerootprogram/cqrp/policy/) are separate from QTN’s roadmap.
 
 ## Safety Guarantees & E-RoT Pure-BME Economics
 

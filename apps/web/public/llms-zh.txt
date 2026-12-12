@@ -18,7 +18,7 @@
 ## 应用场景与双轨并行信任根
 
 - **Track B 应用与 AI**。应用可通过自己的信任配置，在测试网验证智能体身份（PQ-ICCSA）、服务证书及实验性 PQ-vetKD 密钥派生。
-- **Track A 公共浏览器**。目标是支持 ACME v2、仅限 serverAuth 的证书与吊销列表。独立审计与浏览器入根仍待完成。[Chrome 根计划政策](https://googlechrome.github.io/chromerootprogram/crp/policy/)中的 2027 年 3 月 15 日是自动化要求的政策节点。QTN 尚无确定的入根日期。
+- **Track A 公共浏览器**。目标是支持 ACME v2、仅限 serverAuth 的证书与吊销列表。独立审计与浏览器入根仍待完成。[Chrome 根计划政策](https://googlechrome.github.io/chromerootprogram/crp/policy/)中的 2027 年 3 月 15 日是自动化要求的政策节点，[Chrome 抗量子根计划政策](https://googlechrome.github.io/chromerootprogram/cqrp/policy/)规定了 MTC 的要求；两者均与 QTN 的路线图分开，QTN 尚无确定的入根日期。
 
 ## 安全兜底机制与 E-RoT Pure-BME 经济模型
 

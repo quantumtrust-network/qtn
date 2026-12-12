@@ -1,3 +1,4 @@
+@charset "UTF-8";
 /* QuantumTrust Network · Basalt, bone silver and gold pin. */
 :root {
   color-scheme: dark;
@@ -53,7 +54,7 @@ body { margin: 0; }
 [tabindex="-1"]:focus { outline: none; }
 img { display: block; max-width: 100%; height: auto; }
 p { margin: 0; color: var(--silver); }
-main { overflow-wrap: anywhere; }
+main { overflow-wrap: break-word; }
 button { cursor: pointer; }
 button:disabled { opacity: .55; cursor: default; }
 a:hover { text-decoration: underline; text-underline-offset: 4px; }
@@ -190,8 +191,8 @@ p, li {
 #site-menu li a { width: 100%; min-height: 44px; }
 #site-menu .lang-toggle { border-top: 1px solid var(--border); padding-top: .5rem; }
 @media (min-width: 62rem) {
-  .nav-menu-btn[aria-expanded] { display: none; }
-  #site-menu:not([popover]) {
+  .nav-menu-btn { display: none; }
+  #site-menu {
     position: static;
     display: flex;
     align-items: center;
@@ -203,8 +204,8 @@ p, li {
     background: transparent;
     overflow: visible;
   }
-  #site-menu:not([popover]) .nav-links { flex-direction: row; gap: clamp(18px, 2.2vw, 36px); }
-  #site-menu:not([popover]) .lang-toggle { padding: 0; border: 0; }
+  #site-menu .nav-links { flex-direction: row; gap: clamp(18px, 2.2vw, 36px); }
+  #site-menu .lang-toggle { padding: 0; border: 0; }
 }
 @media (max-width: 22rem) {
   .site-header .brand-name { display: none; }
@@ -360,22 +361,23 @@ h1 {
 }
 .hero-actions a { font-size: .955rem; font-weight: 580; }
 .hero-actions .btn { min-height: 48px; padding-inline: 22px; text-decoration: none; }
-.hero-actions .btn::after { content: '→' / ''; margin-left: 8px; font-size: 1.2rem; }
+.hero-actions .btn::after { content: '\2192' / ''; margin-left: 8px; font-size: 1.2rem; }
 .hero-actions a:not(.btn)::after, .inline-links a::after, .tool-link::after {
-  content: '↗' / '';
+  content: '\2197' / '';
   display: inline-block;
   margin-left: 6px;
   font-size: .9em;
   color: var(--slate);
 }
-.inline-links a[href^="#"]::after { content: '↓' / ''; }
+.inline-links a[href^="#"]::after { content: '\2193' / ''; }
+.inline-links a[data-local]::after, .tool-link[data-local]::after { content: '\2192' / ''; }
 #quorum-plate {
   position: relative;
   isolation: isolate;
   text-align: center;
   --size: clamp(200px, 19vw, 272px);
 }
-.quorum-art { position: relative; padding: 32px 0; }
+.quorum-art { position: relative; min-block-size: calc(var(--size) + 64px); padding: 32px 0; }
 .lattice-canvas {
   position: absolute;
   inset: -10% -8%;
@@ -484,6 +486,7 @@ details > p { margin-bottom: 1rem; max-width: 80ch; }
 .technical summary { font-size: .925rem; }
 figure { margin: 1rem 0 0; display: grid; gap: 1rem; justify-items: center; }
 figure img { width: min(100%, 490px); }
+#scenarios figure img { scale: -1 1; }
 figcaption { color: var(--silver); font-size: .875rem; }
 .steps details, .policies details { border-top: 1px solid var(--border-strong); }
 .steps details:last-child, .policies details:last-child { border-bottom: 1px solid var(--border-strong); }
@@ -517,7 +520,7 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
   .hero-actions a { font-size: .88rem; }
   .hero-actions .btn { padding-inline: 14px; }
   .hero-actions .btn::after { margin-left: 2px; }
-  .quorum-art { padding: 24px 0; }
+  .quorum-art { min-block-size: calc(var(--size) + 48px); padding: 24px 0; }
   .lattice-canvas { inset-inline: 0; width: 100%; }
   #quorum-plate { --size: clamp(178px, 49vw, 224px); }
   .quorum-actions { flex-direction: row; gap: 9px 14px; }
@@ -699,11 +702,15 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
   }
 }
 
+html[data-motion="off"] .pkt-seg[data-animating="true"] {
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .pkt-seg {
+  html:not([data-motion]) .pkt-seg {
     transition: none;
   }
-  .pkt-seg[data-animating="true"] {
+  html:not([data-motion]) .pkt-seg[data-animating="true"] {
     transform: none;
   }
 }
@@ -748,8 +755,12 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
   background: var(--basalt);
 }
 
+html[data-motion="on"] .ack-pkt {
+  animation: qtn-ack 460ms ease-out forwards;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .ack-pkt {
+  html:not([data-motion]) .ack-pkt {
     animation: qtn-ack 460ms ease-out forwards;
   }
 }
@@ -887,7 +898,7 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .ratchet-shake {
+  html:not([data-motion]) .ratchet-shake {
     animation: none;
   }
 }
@@ -895,7 +906,7 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
 /* 0-Gas Emergency Revocation Interactive Drill */
 .revoke-steps {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
 
@@ -922,12 +933,6 @@ thead th:last-child, td { padding-left: 12px; text-align: end; font-family: var(
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-}
-
-@media (max-width: 540px) {
-  .revoke-steps {
-    grid-template-columns: minmax(0, 1fr);
-  }
 }
 
 .audit-drawer-body {
@@ -1200,7 +1205,7 @@ input[type="range"] {
 
 .pool-legend {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(100px, 1fr));
   gap: 8px;
 }
 
@@ -1527,8 +1532,12 @@ input[type="range"] {
   color: #FFFFFF;
 }
 
+html[data-motion="off"] .copy-tip {
+  transform: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .copy-tip {
+  html:not([data-motion]) .copy-tip {
     transform: none;
     transition: opacity 150ms ease;
   }
@@ -1566,12 +1575,20 @@ input[type="range"] {
   font-weight: 700;
 }
 
+html[data-motion="on"] .revoke-step::before {
+  transition: scale 180ms var(--ease-detent);
+}
+
+html[data-motion="on"] .revoke-step[data-done="true"]::after {
+  animation: qtn-stamp 160ms var(--ease-detent) 90ms both;
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .revoke-step::before {
+  html:not([data-motion]) .revoke-step::before {
     transition: scale 180ms var(--ease-detent);
   }
 
-  .revoke-step[data-done="true"]::after {
+  html:not([data-motion]) .revoke-step[data-done="true"]::after {
     animation: qtn-stamp 160ms var(--ease-detent) 90ms both;
   }
 }
@@ -1595,8 +1612,13 @@ input[type="range"] {
 .smt-bar:nth-of-type(4) { --i: 3; }
 .smt-bar:nth-of-type(5) { --i: 4; }
 
+html[data-motion="on"] .audit-drawer[open] .smt-bar {
+  animation: qtn-smt 260ms var(--ease-detent) both;
+  animation-delay: calc(var(--i, 0) * 50ms + 80ms);
+}
+
 @media (prefers-reduced-motion: no-preference) {
-  .audit-drawer[open] .smt-bar {
+  html:not([data-motion]) .audit-drawer[open] .smt-bar {
     animation: qtn-smt 260ms var(--ease-detent) both;
     animation-delay: calc(var(--i, 0) * 50ms + 80ms);
   }
@@ -1608,34 +1630,7 @@ input[type="range"] {
   }
 }
 
-/* Economics: five pools cascade in 35 -> 40 -> 15 -> 7 -> 3; legend and segment cross-highlight */
-.pool-seg:nth-child(1) { --i: 0; }
-.pool-seg:nth-child(2) { --i: 1; }
-.pool-seg:nth-child(3) { --i: 2; }
-.pool-seg:nth-child(4) { --i: 3; }
-.pool-seg:nth-child(5) { --i: 4; }
-
-@media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: view()) {
-    .pool-bar {
-      view-timeline: --qtn-pools block;
-    }
-
-    .pool-seg {
-      transform-origin: left center;
-      animation: qtn-pool linear both;
-      animation-timeline: --qtn-pools;
-      animation-range: cover calc(6% + var(--i, 0) * 4%) cover calc(15% + var(--i, 0) * 4%);
-    }
-
-    @keyframes qtn-pool {
-      from {
-        scale: 0 1;
-      }
-    }
-  }
-}
-
+/* Economics: legend and segment cross-highlight */
 [data-pool] {
   transition: opacity var(--dur-snap) ease;
 }
@@ -1660,17 +1655,16 @@ input[type="range"] {
   }
 }
 
-/* Keep long commands selectable and readable at phone widths. */
+/* Keep long commands intact and horizontally scrollable without mid-flag line breaks. */
 .console-panel { border-top: 1px solid var(--border); padding: 14px 18px; }
-.console-panel pre, .code-bar code { white-space: pre-wrap; overflow-wrap: anywhere; }
-.console-panel pre { font-size: .84rem; }
+.console-panel pre { font-size: .84rem; white-space: pre; overflow-x: auto; padding-bottom: 4px; }
 .console-panel code { font-family: inherit; }
 .ratchet-head, .revoke-head, .ratchet-switch, .slider-top { flex-wrap: wrap; }
 .ratchet-btn { white-space: normal; }
 .race-lane, .race-controls, .race-scale-group, .race-body { min-width: 0; }
 .tool-page { padding-block: clamp(36px, 5vw, 80px); min-height: 65vh; }
 .tool-page > .back { color: var(--silver); margin-bottom: 1.5rem; }
-.back::before { content: '←' / ''; margin-right: 10px; }
+.back::before { content: '\2190' / ''; margin-right: 10px; }
 .tool-page h1 { margin-bottom: 1rem; }
 .tool-page > p { max-width: 72ch; margin-bottom: 2rem; }
 .caa-card { margin-bottom: 1rem; }
@@ -1705,8 +1699,9 @@ input[type="range"] {
   .code-bar { flex-direction: column; align-items: stretch; }
 }
 
+html[data-motion="on"] { scroll-behavior: smooth; }
 @media (prefers-reduced-motion: no-preference) {
-  html[data-motion="on"] { scroll-behavior: smooth; }
+  html:not([data-motion]) { scroll-behavior: smooth; }
 }
 html[data-motion="off"] *, html[data-motion="off"] *::before, html[data-motion="off"] *::after {
   transition: none !important;

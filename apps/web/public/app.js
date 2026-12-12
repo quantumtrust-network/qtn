@@ -13,7 +13,7 @@
       "arch.b": "Apps and AI agents",
       "arch.bDesc": "Apps can verify identities and service certificates against the QTN ledger using their own trust configuration.",
       "arch.bTag": "Track B · Test on Devnet",
-      "arch.caption": "The browser root (left) and the application root (right) share a ledger but use separate trust policies.",
+      "arch.caption": "The application root (left, gold) and the browser root (right, silver) share a ledger but use separate trust policies.",
       "arch.diagram": "Compare the two trust roots",
       "arch.keys": "Key derivation",
       "arch.mtls": "Service certificates",
@@ -181,6 +181,7 @@
       "race.title": "Handshake payload simulation",
       "road.browser": "Browser trust and Chrome policy",
       "road.browserDesc": "Track A uses a software prototype. Certified hardware custody, WebTrust or ETSI audits and browser root program approval remain pending.",
+      "road.cqrpPolicy": "Chrome Quantum-resistant Root Program Policy (MTC)",
       "road.day": "1 day remaining",
       "road.days": "{n} days remaining",
       "road.deadline": "15 March 2027 · Chrome automation requirements",
@@ -225,7 +226,7 @@
       "arch.b": "应用与 AI 智能体",
       "arch.bDesc": "应用自主配置信任根，依托 QTN 账本核验智能体身份和服务证书，也可试验门限密钥派生。",
       "arch.bTag": "Track B · 测试网可验证",
-      "arch.caption": "浏览器根（左）与应用根（右）共享底层账本，分别执行各自的信任策略。",
+      "arch.caption": "应用根（左，金色）与浏览器根（右，银色）共享底层账本，分别执行各自的信任策略。",
       "arch.diagram": "查看双轨信任根结构",
       "arch.keys": "密钥派生",
       "arch.mtls": "内网证书",
@@ -393,6 +394,7 @@
       "race.title": "握手数据量模拟",
       "road.browser": "浏览器信任与 Chrome 政策",
       "road.browserDesc": "Track A 当前为软件原型。认证硬件密钥托管、WebTrust 或 ETSI 审计及浏览器根计划审批均待完成。",
+      "road.cqrpPolicy": "Chrome 抗量子根计划政策（MTC）",
       "road.day": "还有 1 天",
       "road.days": "还有 {n} 天",
       "road.deadline": "2027 年 3 月 15 日 · Chrome 自动化要求",
@@ -1123,8 +1125,9 @@
     const raw = domain.value.trim().toLowerCase();
     const name = raw.replace(/^https?:\/\//, '').split('/')[0].replace(/:\d+$/, '').replace(/\.$/, '');
     // Never silently discard invalid characters and authorize a different hostname.
-    const valid = name.length <= 253 && name.includes('.') && !/^[.\d]+$/.test(name)
-      && name.split('.').every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
+    const labels = name.split('.');
+    const valid = name.length <= 253 && labels.length >= 2 && !/^\d+$/.test(labels[labels.length - 1])
+      && labels.every(label => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label));
     const message = valid ? '' : t('caa.invalid');
     domain.setCustomValidity(message);
     domain.setAttribute('aria-invalid', String(!valid));
@@ -1325,9 +1328,15 @@
     document.querySelectorAll('[data-i18n]').forEach(el => {
       const button = el.closest('.copy-button');
       const key = el.dataset.i18n;
-      if (key === 'btn.copy' && button?.hasAttribute('data-copied')) el.textContent = t('btn.copied');
-      else if (key === 'btn.copy' && button?.hasAttribute('data-failed')) el.textContent = t('btn.copyFail');
-      else el.textContent = t(key);
+      if (key === 'btn.copy' && button?.hasAttribute('data-copied')) {
+        el.textContent = `✓ ${t('btn.copied')}`;
+        const tip = button.nextElementSibling;
+        if (tip && tip.textContent) tip.textContent = t('btn.copied');
+      } else if (key === 'btn.copy' && button?.hasAttribute('data-failed')) {
+        el.textContent = t('btn.copyFail');
+        const tip = button.nextElementSibling;
+        if (tip && tip.textContent) tip.textContent = t('btn.copyFail');
+      } else el.textContent = t(key);
     });
     document.querySelectorAll('[data-i18n-aria]').forEach(el => {
       el.setAttribute('aria-label', t(el.dataset.i18nAria));

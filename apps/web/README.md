@@ -31,7 +31,7 @@ Only `public/` ships. Serve it at the root of the origin so the shared assets an
 - The canvas only animates around the Q. It pauses below quorum, outside the viewport and in hidden tabs. The header control remembers the motion preference. Until explicitly set, it follows `prefers-reduced-motion`. The worker uses the same renderer as the inline fallback.
 - The homepage uses native disclosures for handshake estimates, trust architecture, command blocks, security drills and protocol details. The local test workflow requires isolated development keys and the explicit `--dev-single-host-direct-sign` option. The local faucet also requires `--dev` in these examples.
 - `/caa/` previews DNS records locally. Use a test domain and preserve existing CA authorizations during migration. `/economics/` models annualized burn and distribution with BigInt arithmetic. Presets illustrate hypothetical usage.
-- The browser roadmap links to the [Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy/) for its automation milestone. QTN has no scheduled root inclusion date.
+- The browser roadmap links to both the [Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy/) (automation milestone) and the [Chrome Quantum-resistant Root Program Policy](https://googlechrome.github.io/chromerootprogram/cqrp/policy/) (MTC requirements). QTN has no scheduled root inclusion date.
 
 ## Local Preview
 

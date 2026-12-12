@@ -12,7 +12,20 @@
 /index.html
   Cache-Control: public, max-age=300, must-revalidate
 
+/caa/
+  Cache-Control: public, max-age=300, must-revalidate
+
+/caa/index.html
+  Cache-Control: public, max-age=300, must-revalidate
+
+/economics/
+  Cache-Control: public, max-age=300, must-revalidate
+
+/economics/index.html
+  Cache-Control: public, max-age=300, must-revalidate
+
 /styles.css
+  Content-Type: text/css; charset=utf-8
   Cache-Control: public, max-age=3600, must-revalidate
 
 /app.js

@@ -46,7 +46,7 @@
 全球公钥基础设施正在经历互联网诞生以来最剧烈的底层密码学断代：
 
 1. **传统非对称算法失效与 HNDL 现实威胁**：Shor 算法可在多项式时间内求解椭圆曲线离散对数（ECDLP）与大整数分解问题。对于长期机密数据（如端到端加密通信归档、企业私密知识库、主权身份凭证），攻击者无需等待容错量子计算机问世，即可在当下截获密文并在未来解密。
-2. **浏览器根计划的硬性时间表**：2026 年 12 月 3 日，Chrome Root Program 正式宣布自 **`2027-03-15`（UTC）** 起停止信任基于 ECDSA `P-256` 的新 CA 密钥体系，并同步启动**仅接受默克尔树证书（MTC-only）的 Chrome 抗量子根计划（Chrome Quantum-resistant Root Program, `CQRP`）**。与此同时，CA/Browser Forum 已敲定公网 TLS 终端证书最大有效期阶梯式压缩时间表：**`200 天 → 100 天（2027 年 3 月） → 47 天（2029 年 3 月）`**。高频自动化续期与亚千字节级后量子证书已成为刚性基础设施需求。
+2. **浏览器根计划的硬性时间表**：2026 年 12 月 4 日，Chrome 正式定稿 **仅接受默克尔树证书（MTC-only）的 Chrome 抗量子根计划政策 v1.0.0（`CQRP`）**，明确不再将传统后量子 X.509 根纳入根库；同时，Chrome 根计划政策 v1.8 规定自 **`2027-03-15`** 起强制执行证书生命周期自动化（ACME/ARI 等）及纯 `id-kp-serverAuth` 叶证书隔离。与此同时，CA/Browser Forum 已敲定公网 TLS 终端证书最大有效期阶梯式压缩时间表：**`200 天 → 100 天（2027 年 3 月） → 47 天（2029 年 3 月）`**。高频自动化续期与亚千字节级后量子证书已成为刚性基础设施需求。
 3. **后量子 X.509 握手体积膨胀**：标准后量子数字签名（如 NIST FIPS 204 `ML-DSA-65`，公钥 `1,952 B`、签名 `3,309 B`）是传统 `P-256` 签名（`64 B`）的 50 倍以上。若沿用传统“终端证书 + 中间 CA + 交叉签名 + SCT 证书透明度时间戳”的 X.509 链式结构，单次 TLS 握手仅证书载荷就会膨胀至 **`15–25 KB`**，突破 TCP 初始拥塞窗口（IW10），引发跨洲际高丢包链路与受限物联网设备的显著连接延迟。
 
 ### 1.2 单点密钥库信任模型的结构性脆弱
@@ -413,7 +413,7 @@ QTN 拒绝以营销日历倒推安全发布，严格按**可公开复核的安�
 1. **NIST FIPS 204** — *Module-Lattice-Based Digital Signature Standard (`ML-DSA`)*, National Institute of Standards and Technology, August 2024.
 2. **NIST FIPS 203** — *Module-Lattice-Based Key-Encapsulation Mechanism Standard (`ML-KEM`)*, National Institute of Standards and Technology, August 2024.
 3. **NIST FIPS 202** — *SHA-3 Standard: Permutation-Based Hash and Extendable-Output Functions*, August 2015.
-4. **IETF PLANTS / Chrome Root Program (`CQRP`)** — *Merkle Tree Certificates (MTC) for TLS* & Chrome Root Program Post-Quantum / ECDSA `P-256` Transition Policy (`2026-12-03`, effective `2027-03-15`).
+4. **IETF PLANTS / Chrome Root Program（`CRP` v1.8 与 `CQRP` v1.0.0）** — *Merkle Tree Certificates (MTC) for TLS*、[Chrome 抗量子根计划政策](https://googlechrome.github.io/chromerootprogram/cqrp/policy/)（`2026-12-04`）与 [Chrome 根计划政策](https://googlechrome.github.io/chromerootprogram/crp/policy/)（`2027-03-15` 自动化与纯 `serverAuth` 节点）。
 5. **CA/Browser Forum** — *Baseline Requirements for the Issuance and Management of Publicly-Trusted TLS Server Certificates* (`100-day` / `47-day` validity schedule, §3.2.2.8 8h `CAA`, & Multi-Perspective Issuance Corroboration).
 6. **RFC 9881** — *Internet X.509 Public Key Infrastructure — Algorithm Identifiers for the Module-Lattice-Based Digital Signature Algorithm (`ML-DSA`)*.
 7. **RFC 9964** — *`ML-DSA` for JOSE and COSE (`COSE -49`, `kty: AKP`)*.

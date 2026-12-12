@@ -20,7 +20,7 @@ QuantumTrust Network is an open-source (Apache-2.0) post-quantum CA and confiden
 ## Why QuantumTrust?
 
 Today's digital trust has two structural weak points:
-1. **Quantum vulnerability**: Traditional RSA and elliptic-curve (`P-256`) certificates face quantum decryption threats—and Chrome stops trusting new `P-256` CA key hierarchies starting **`2027-03-15`**.
+1. **Quantum vulnerability**: Traditional RSA and elliptic-curve (`P-256`) certificates face quantum decryption threats—and Chrome has launched its MTC-only [Chrome Quantum-resistant Root Program (`CQRP`)](https://googlechrome.github.io/chromerootprogram/cqrp/policy/) rather than admitting traditional post-quantum X.509 roots, alongside the **`2027-03-15`** Chrome Root Program automation and `serverAuth`-only milestones.
 2. **Single-vault risk & handshake bloat**: Traditional CAs store root authority inside a single organization's HSM key vault (one breach or mis-issuance breaks trust everywhere), while naively switching classic X.509 chains to post-quantum signatures bloats every TLS handshake to `15–25 KB`.
 
 **QuantumTrust Network (`QTN`)** solves both problems at the root:

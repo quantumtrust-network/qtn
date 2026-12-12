@@ -4,9 +4,13 @@
 
   const stage = document.querySelector('.quorum-art');
   const grid = document.getElementById('quorum-grid');
-  let canvas = stage.querySelector('canvas');
+  let canvas = stage?.querySelector('canvas');
+  if (!stage || !grid || !canvas) return;
+
   let visible = true;
   let send;
+  let started = false;
+  let transferred = false;
   let state = [...grid.querySelectorAll('button')].map(button => button.getAttribute('aria-pressed') === 'true');
 
   function layout() {
@@ -32,6 +36,8 @@
     send = post;
     layout();
     sync();
+    if (started) return;
+    started = true;
     new ResizeObserver(layout).observe(stage);
     if ('IntersectionObserver' in window) {
       new IntersectionObserver(([entry]) => {
@@ -47,7 +53,20 @@
     });
   }
 
+  function resetCanvas() {
+    if (!transferred) return;
+    const replacement = canvas.cloneNode();
+    canvas.replaceWith(replacement);
+    canvas = replacement;
+    transferred = false;
+  }
+
   function inline() {
+    resetCanvas();
+    if (typeof window.QtnLatticeRenderer === 'function') {
+      start(window.QtnLatticeRenderer(canvas));
+      return;
+    }
     const script = document.createElement('script');
     script.src = '/lattice-worker.js';
     script.onload = () => start(window.QtnLatticeRenderer(canvas));
@@ -61,12 +80,10 @@
       worker = new Worker('/lattice-worker.js');
       worker.onerror = () => {
         worker.terminate();
-        const replacement = canvas.cloneNode();
-        canvas.replaceWith(replacement);
-        canvas = replacement;
         inline();
       };
       const surface = canvas.transferControlToOffscreen();
+      transferred = true;
       worker.onmessage = () => start(msg => worker.postMessage(msg));
       worker.postMessage({ type: 'init', canvas: surface }, [surface]);
     } catch {
