@@ -1,23 +1,24 @@
 # QuantumTrust Network (QTN)
 
-> Trust a quorum, not a key vault. QuantumTrust Network (`qtn` v0.5.0) is an open-source (Apache-2.0) post-quantum threshold certificate authority and confidential key-derivation public blockchain anchored on a replayable PoS-BFT ledger. Its ML-DSA-65 (NIST FIPS 204) root key is split 11-of-16 (and Issuing CA 9-of-13) so no single key vault ever holds signing authority. Every certificate issuance, ACME keyChange / pq_lock ratchet, and 0-Gas emergency revocation is recorded as a signed COSE_Sign1 transaction or typed SystemOp inside a 43-of-64 lattice-finalized block (2.0 s slot). Version v0.5.0 is a multi-host testnet-ready prototype: the persistent single-host Devnet (`qtn-core` + `qtn-cli` + HTTP/ACME v2 gateway) plus the RFC-001/RFC-002 Commonware multi-host stack (`qtn-validator`, `qtn-signer`, `qtn-gateway`), four-pillar `QtnStorageEngine`, Plonky3 STARK circuits (`qtn-zk`), and Profile P2 dealerless MPC (`qtn-mpc`).
+> QuantumTrust Network (QTN) is an open-source network for post-quantum certificates and digital identity. Use v0.5.0 for local integration tests and protocol review only. Issuance and revocation are recorded on a replayable ledger. The Devnet demo uses isolated development keys.
 
 - Canonical Domain: `quantumtrust.network`
 - Open-Source Repository: `github.com/quantumtrust-network/qtn`
 - Authority Distinguished Names: `O=QuantumTrust Authority, CN=QuantumTrust Root G1` / `CN=QuantumTrust Issuing CA G1`
 - DNS CAA Identity: `0 issue "quantumtrust.network"` (verified within 8 h of ACME finalize)
 - Simplified Chinese Summary: `/llms-zh.txt`
+- [Local Devnet guide](/#quickstart) · [DNS CAA generator](/caa/) · [Node economics simulator](/economics/)
 
 ## Why QuantumTrust Matters
 
-1. **Quantum Decryption & Forgery Protection**: Replaces legacy RSA and elliptic-curve (`P-256`, which Chrome stops trusting for new CA key hierarchies on `2027-03-15`) with NIST-standardized post-quantum `ML-DSA-65` (FIPS 204).
-2. **Eliminating Single Key-Vault Breaches**: Splits root signing authority `11-of-16` across independent operators (up to 5 offline/compromised nodes tolerated; 6th triggers fail-closed lock-down) and seals every issuance into a finalized, publicly replayable block before use.
-3. **Under-1 KB Handshakes (No 20× Bloat)**: Compresses naive `15–25 KB` post-quantum X.509 certificate chains down to `< 1 KB` (`~960 B` even at 100 million active certificates) using Merkle Tree Certificates (MTC).
+1. **Post-quantum signatures** use the ML-DSA-65 algorithm from FIPS 204.
+2. **Threshold signing** requires 11 of 16 members for the root and 9 of 13 for the issuing CA. Block finality uses a separate 43-of-64 quorum.
+3. **Compact proofs** let clients verify a Merkle Tree Certificate (MTC) using a short inclusion proof. The 100 million certificate example estimates 960 B for the proof alone. Actual handshake sizes and latency vary.
 
 ## Architecture & Dual-Root Model
 
-- **Track B — App & AI Sovereign Root (Usable Today)**: Machine-to-machine post-quantum trust verified offline against `43-of-64` block finality and `< 1 KB` path-compressed Sparse Merkle proofs. Powers AI-agent credentials (`PQ-ICCSA`), encrypted private workspaces (`dMsg`), SPIFFE/mTLS microservices, IoT fleets, and `PQ-vetKD` (9-of-13 threshold MLWE-KEM with mandatory replica-side tight Plonky3 `VetKdCiphertextAir` STARK verification before releasing transport-blinded key shares).
-- **Track A — Public Browser WebPKI Root (CQRP / CCADB Target)**: Enforces browser root-store rules from Block Zero—strict `id-kp-serverAuth`-only EKU, inclusive validity `<= 100 days`, dynamic RFC 9773 ARI, independent mirror cosignatures, 7-day short-lived MTCs + RFC 9881 ML-DSA-65 X.509 fallback, and dual CRLs (`/pki/crl.pem` & `/pki/root-crl.pem`). Mainnet targets `t-of-n` cosigning on certified FIPS 140-3 Level 3 HSMs under the non-profit QuantumTrust Authority (Devnet v0.5.0 runs in software).
+- **Track B** lets applications test agent identity (PQ-ICCSA), service credentials and experimental PQ-vetKD with a separately configured trust root.
+- **Track A** targets public WebPKI with ACME v2, serverAuth-only profiles and revocation lists. Browser root inclusion and independent audits are outstanding. The 15 March 2027 automation milestone in the [Chrome Root Program Policy](https://googlechrome.github.io/chromerootprogram/crp/policy/) is separate from QTN’s roadmap.
 
 ## Safety Guarantees & E-RoT Pure-BME Economics
 
@@ -28,7 +29,7 @@
 
 ## Devnet v0.5.0 Honesty Boundaries
 
-- **Shipped Today**: Rust workspace binaries (`qtn-core`, `qtn-cli`, `qtn-validator`, `qtn-signer`, `qtn-gateway`), HTTP/ACME v2 gateway (ACME v2, PKI/CRLs, Chain RPC, `/metrics`), replayable three-root block state commitments `(state_root, block_mmb_root, ct_mmb_root)`, RFC-002 four-pillar `QtnStorageEngine` (`QMDB Current` over `MMB`, `BlockArchive`, `BackwardFold` `BlockMmb`/`CtMmb`, 29B `fixed::Journal` signer WAL), Commonware Simplex multi-host BFT over PQ-hybrid `X25519 + ML-KEM-768 + ML-DSA-65` P2P, pure-Rust Profile P2 dealerless DKG & private rejection (`qtn-mpc`), Plonky3 STARK circuits (`qtn-zk`), full release workspace test suite, OpenSSL 4.1+ verifier, and live ACME v2 + cold-restart E2E suite.
+- **Available for review** — Local HTTP/ACME v2 gateway and CLI, replayable block commitments, Commonware multi-host components, the QTN storage engine, Profile P2 MPC, Plonky3 STARK circuits, verification scripts and tests. The combined local server requires `--dev-single-host-direct-sign`. Use only isolated development keys.
 - **Mandatory Mainnet Gates**: External third-party cryptographic and BFT safety/liveness audits, multi-ASN MPIC domain validation, certified FIPS 140-3 Level 3 HSM ceremonies, WebTrust/ETSI audits, and CCADB / browser root-store inclusion. Do NOT use v0.5.0 in production or to custody real funds.
 
 ## Primary Repository Specifications (`github.com/quantumtrust-network/qtn`)

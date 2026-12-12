@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>DNS CAA generator · QuantumTrust Network</title>
+  <meta name="description" content="Preview a QTN CAA record for your test domain. Check your current CA authorizations before editing DNS.">
+  <meta name="theme-color" content="#0B0D10">
+  <link rel="canonical" href="https://quantumtrust.network/caa/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://quantumtrust.network/caa/">
+  <meta property="og:title" content="DNS CAA generator · QuantumTrust Network">
+  <meta property="og:description" content="Preview a QTN CAA record for your test domain. Check your current CA authorizations before editing DNS.">
+  <meta property="og:image" content="https://quantumtrust.network/assets/og-card.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="DNS CAA generator · QuantumTrust Network">
+  <meta name="twitter:description" content="Preview a QTN CAA record for your test domain. Check your current CA authorizations before editing DNS.">
+  <meta name="twitter:image" content="https://quantumtrust.network/assets/og-card.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+  <link rel="icon" href="/assets/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+  <noscript><style>.motion-toggle, .lang-toggle, .quorum-actions, .copy-button { display:none }</style></noscript>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-page="caa">
+  <a class="skip-link" href="#main-content" data-i18n="skip">Skip to content</a>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand-link" data-local href="/" aria-label="QuantumTrust Network Home" data-i18n-aria="aria.home">
+        <img src="/assets/logo-mark.svg" width="32" height="32" alt="">
+        <span class="brand-name">Quantum<span>Trust</span></span>
+      </a>
+      <div class="lang-toggle" role="group" aria-label="Language" data-i18n-aria="aria.lang">
+        <button type="button" id="lang-en" lang="en" aria-pressed="true" data-lang-btn="en">EN</button>
+        <button type="button" id="lang-zh" lang="zh-CN" aria-pressed="false" data-lang-btn="zh">中文</button>
+      </div>
+      <button type="button" class="motion-toggle" id="motion-toggle">
+        <span class="motion-icon" aria-hidden="true"></span>
+        <span class="sr-only motion-label-pause" data-i18n="motion.pause">Pause animation</span>
+        <span class="sr-only motion-label-play" data-i18n="motion.play">Play animation</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <div class="container tool-page">
+      <a data-local href="/#scenarios" class="back" data-i18n="tool.home">Back to QTN</a>
+      <h1 data-i18n="tool.caa">DNS CAA generator</h1>
+      <p data-i18n="tool.caaIntro">Enter a test domain to preview its DNS record locally. This tool never sends the domain to a server or changes DNS.</p>
+      <div class="caa-card" id="caa">
+        <div class="caa-layout">
+          <div class="field-group">
+            <label class="field-label" for="caa-domain" data-i18n="caa.label">Test domain</label>
+            <input id="caa-domain" class="text-input" type="text" value="example.com" placeholder="example.com" autocapitalize="none" spellcheck="false" aria-describedby="caa-error caa-hint">
+          </div>
+
+          <div>
+            <div class="caa-controls-row">
+              <span class="field-label" data-i18n="caa.recordLabel">CAA record · re-verified within 8 h of ACME finalize</span>
+              <label class="checkbox-label" for="caa-wild">
+                <input type="checkbox" id="caa-wild">
+                <span data-i18n="caa.wild">Wildcard (issuewild)</span>
+              </label>
+            </div>
+            <div class="code-bar">
+              <code id="caa-output" aria-live="polite">example.com. IN CAA 0 issue "quantumtrust.network"</code>
+              <span class="copy-wrap">
+                <button type="button" class="copy-button" command="--copy" commandfor="caa-output"><span class="copy-label" data-i18n="btn.copy">Copy</span><span class="sr-only" data-i18n="copy.ctxCaa"> DNS CAA record</span></button>
+                <span class="copy-tip" role="status"></span>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <p id="caa-error" role="alert"></p>
+        <p class="caa-hint" id="caa-hint" data-i18n="caa.hint">Keep authorizations for your existing CAs when testing. Listing only quantumtrust.network can prevent your current CA from renewing certificates. QTN is a test network.</p>
+      </div>
+      <a data-doc="user-guide" data-en-anchor="#43-typical-acme-flow--dynamic-ari" data-zh-anchor="#43-典型-acme-流程与动态-ari" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/user-guide.md#43-typical-acme-flow--dynamic-ari" data-i18n="tool.guide">Domain setup guide</a>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <a class="brand-link" data-local href="/" aria-label="QuantumTrust Network Home" data-i18n-aria="aria.home">
+          <img src="/assets/logo-mark.svg" width="28" height="28" alt="">
+          <span class="brand-name">Quantum<span>Trust</span> Network</span>
+        </a>
+        <p>v0.5.0 · Apache-2.0</p>
+      </div>
+      <div>
+        <h2 data-i18n="foot.docs">Documentation</h2>
+        <a data-doc="user-guide" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/user-guide.md" data-i18n="foot.guide">User Guide</a>
+        <a data-doc="api-reference" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/api-reference.md" data-i18n="foot.api">API Reference</a>
+        <a data-doc="account-id-design" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/account-id-design.md" data-i18n="foot.acct">AccountId Spec</a>
+      </div>
+      <div>
+        <h2 data-i18n="foot.project">Project</h2>
+        <a href="https://github.com/quantumtrust-network/qtn" data-i18n="foot.github">GitHub</a>
+        <a data-doc="whitepaper" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/whitepaper.md" data-i18n="foot.whitepaper">Whitepaper</a>
+        <a data-doc="blueprint" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/blueprint.md" data-i18n="foot.blueprint">Blueprint</a>
+        <a data-doc="governance-and-roles" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/governance-and-roles.md" data-i18n="foot.gov">Governance</a>
+      </div>
+      <div>
+        <h2 data-i18n="foot.tools">Developer tools</h2>
+        <a data-local href="/caa/" data-i18n="tool.caa">DNS CAA generator</a>
+        <a data-local href="/economics/" data-i18n="tool.econ">Node economics simulator</a>
+        <a href="https://github.com/quantumtrust-network/qtn/tree/main/brand" data-i18n="foot.brand">Brand Kit</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

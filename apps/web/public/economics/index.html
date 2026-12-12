@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Node economics simulator · QuantumTrust Network</title>
+  <meta name="description" content="Explore how daily use of QTN certificates and key derivation affects annual burn, supply and the five reward pools.">
+  <meta name="theme-color" content="#0B0D10">
+  <link rel="canonical" href="https://quantumtrust.network/economics/">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://quantumtrust.network/economics/">
+  <meta property="og:title" content="Node economics simulator · QuantumTrust Network">
+  <meta property="og:description" content="Explore how daily use of QTN certificates and key derivation affects annual burn, supply and the five reward pools.">
+  <meta property="og:image" content="https://quantumtrust.network/assets/og-card.png">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Node economics simulator · QuantumTrust Network">
+  <meta name="twitter:description" content="Explore how daily use of QTN certificates and key derivation affects annual burn, supply and the five reward pools.">
+  <meta name="twitter:image" content="https://quantumtrust.network/assets/og-card.png">
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg">
+  <link rel="icon" type="image/png" sizes="32x32" href="/assets/favicon-32x32.png">
+  <link rel="icon" href="/assets/favicon.ico" sizes="any">
+  <link rel="apple-touch-icon" sizes="180x180" href="/assets/apple-touch-icon.png">
+  <noscript><style>.motion-toggle, .lang-toggle, .quorum-actions, .copy-button { display:none }</style></noscript>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body data-page="economics">
+  <a class="skip-link" href="#main-content" data-i18n="skip">Skip to content</a>
+  <header class="site-header">
+    <div class="container nav-inner">
+      <a class="brand-link" data-local href="/" aria-label="QuantumTrust Network Home" data-i18n-aria="aria.home">
+        <img src="/assets/logo-mark.svg" width="32" height="32" alt="">
+        <span class="brand-name">Quantum<span>Trust</span></span>
+      </a>
+      <div class="lang-toggle" role="group" aria-label="Language" data-i18n-aria="aria.lang">
+        <button type="button" id="lang-en" lang="en" aria-pressed="true" data-lang-btn="en">EN</button>
+        <button type="button" id="lang-zh" lang="zh-CN" aria-pressed="false" data-lang-btn="zh">中文</button>
+      </div>
+      <button type="button" class="motion-toggle" id="motion-toggle">
+        <span class="motion-icon" aria-hidden="true"></span>
+        <span class="sr-only motion-label-pause" data-i18n="motion.pause">Pause animation</span>
+        <span class="sr-only motion-label-play" data-i18n="motion.play">Play animation</span>
+      </button>
+    </div>
+  </header>
+
+  <main id="main-content" tabindex="-1">
+    <div class="container tool-page">
+      <a data-local href="/#economics" class="back" data-i18n="tool.home">Back to QTN</a>
+      <h1 data-i18n="tool.econ">Node economics simulator</h1>
+      <p data-i18n="tool.econIntro">Set daily volumes and a sample conversion rate. This steady-state model uses the long-term issuance floor and annualized recycling. Actual issuance and timing vary.</p>
+      <div class="erot-shell">
+        <div class="erot-banner-top">
+          <span data-i18n="econ.simHeader">E-RoT · Burn and mint model</span>
+          <span data-i18n="econ.simTail">100M Genesis Ref · 3.942M QTN/yr Perpetual Security Tail</span>
+        </div>
+
+        <div class="erot-grid">
+          <div class="erot-controls">
+            <div class="slider-block">
+              <div class="slider-top">
+                <label for="sl-mtc" data-i18n="econ.slMtc">7-day MTC certificates / day</label>
+                <span class="slider-val" id="val-mtc">100,000 / day</span>
+              </div>
+              <input type="range" id="sl-mtc" min="0" max="500000" step="10000" value="100000" aria-describedby="hint-mtc">
+              <span class="slider-hint" id="hint-mtc" data-i18n="econ.costMtc">2 Gas each · short-lived browser &amp; mTLS certs</span>
+            </div>
+
+            <div class="slider-block">
+              <div class="slider-top">
+                <label for="sl-x509" data-i18n="econ.slX509">90-day X.509 certificates / day</label>
+                <span class="slider-val" id="val-x509">5,000 / day</span>
+              </div>
+              <input type="range" id="sl-x509" min="0" max="50000" step="1000" value="5000" aria-describedby="hint-x509">
+              <span class="slider-hint" id="hint-x509" data-i18n="econ.costX509">120 Gas each · legacy-compatible threshold ML-DSA-65</span>
+            </div>
+
+            <div class="slider-block">
+              <div class="slider-top">
+                <label for="sl-vetkd" data-i18n="econ.slVetkd">PQ-vetKD key derivations / day</label>
+                <span class="slider-val" id="val-vetkd">10,000 / day</span>
+              </div>
+              <input type="range" id="sl-vetkd" min="0" max="100000" step="2000" value="10000" aria-describedby="hint-vetkd">
+              <span class="slider-hint" id="hint-vetkd" data-i18n="econ.costVetkd">50 Gas each · escrow-free app &amp; AI secret derivation</span>
+            </div>
+
+            <div class="slider-block">
+              <div class="slider-top">
+                <label for="sl-rate" data-i18n="econ.slRate">Assumed mint rate (QTN per 1,000 Gas)</label>
+                <span class="slider-val" id="val-rate">40 QTN</span>
+              </div>
+              <input type="range" id="sl-rate" min="5" max="200" step="5" value="40" aria-describedby="hint-rate">
+              <span class="slider-hint" id="hint-rate" data-i18n="econ.costRate">On-chain rate: validator median floor + hourly capacity controller</span>
+            </div>
+
+            <div class="preset-row" role="group" aria-label="Simulation presets" data-i18n-aria="aria.presets">
+              <button type="button" class="btn-micro" data-preset="early" aria-pressed="false" data-i18n="econ.preEarly">Early network</button>
+              <button type="button" class="btn-micro" data-preset="balanced" aria-pressed="false" data-i18n="econ.preBal">Zero net inflation</button>
+              <button type="button" class="btn-micro" data-preset="scale" aria-pressed="false" data-i18n="econ.preScale">~50M burned / yr</button>
+            </div>
+          </div>
+
+          <div class="erot-readout">
+            <div class="kpi-grid">
+              <div class="kpi-box">
+                <div class="kpi-label" data-i18n="econ.kpiBurn">QTN BURNED / YEAR</div>
+                <div class="kpi-value" id="out-burn" data-tone="burn">18,980,000</div>
+                <div class="kpi-sub" id="out-gas-day">1,300,000 Gas / day</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label" data-i18n="econ.kpiDelta">NET SUPPLY CHANGE / YEAR</div>
+                <div class="kpi-value" id="out-delta" data-tone="deflate">-10,293,000</div>
+                <div class="kpi-sub" id="out-delta-note">Net deflation · burn outpaces 3.942M tail + 25% recycling</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label" data-i18n="econ.kpiNetBurn">PERMANENT NET BURN (75%)</div>
+                <div class="kpi-value" id="out-net75">14,235,000</div>
+                <div class="kpi-sub" data-i18n="econ.kpiNetSub">The other 25% returns to the security budget over time.</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-label" data-i18n="econ.kpiBudget">NODE SECURITY BUDGET / YEAR</div>
+                <div class="kpi-value" id="out-budget">8,687,000</div>
+                <div class="kpi-sub" id="out-recycle">Includes 4,745,000 recycled QTN</div>
+              </div>
+            </div>
+
+            <div>
+              <div class="pools-head">
+                <span data-i18n="econ.poolsTitle">FIVE-POOL PROOF-OF-SERVICE REWARD SPLIT</span>
+                <span>35 / 40 / 15 / 7 / 3</span>
+              </div>
+              <div class="pool-bar" role="img" aria-label="Five-pool allocation: 35% Validators, 40% L2 Signers, 15% Archive Mirrors, 7% Treasury, 3% Insurance" data-i18n-aria="aria.poolBar">
+                <span class="pool-seg pool-seg-val" data-pool="val"></span>
+                <span class="pool-seg pool-seg-sig" data-pool="sig"></span>
+                <span class="pool-seg pool-seg-arc" data-pool="arc"></span>
+                <span class="pool-seg pool-seg-tre" data-pool="tre"></span>
+                <span class="pool-seg pool-seg-ins" data-pool="ins"></span>
+              </div>
+              <div class="pool-legend">
+                <div class="pool-item" data-pool="val">
+                  <span class="pool-pct"><span class="pool-swatch pool-swatch-val"></span>35%</span>
+                  <span class="pool-name" data-i18n="pool.val">L1 Validators</span>
+                  <span class="pool-qtn" id="pool-val-qtn">3.04M QTN</span>
+                </div>
+                <div class="pool-item" data-pool="sig">
+                  <span class="pool-pct"><span class="pool-swatch pool-swatch-sig"></span>40%</span>
+                  <span class="pool-name" data-i18n="pool.sig">L2 Signers</span>
+                  <span class="pool-qtn" id="pool-sig-qtn">3.47M QTN</span>
+                </div>
+                <div class="pool-item" data-pool="arc">
+                  <span class="pool-pct"><span class="pool-swatch pool-swatch-arc"></span>15%</span>
+                  <span class="pool-name" data-i18n="pool.arc">MTC Archive</span>
+                  <span class="pool-qtn" id="pool-arc-qtn">1.30M QTN</span>
+                </div>
+                <div class="pool-item" data-pool="tre">
+                  <span class="pool-pct"><span class="pool-swatch pool-swatch-tre"></span>7%</span>
+                  <span class="pool-name" data-i18n="pool.tre">Treasury</span>
+                  <span class="pool-qtn" id="pool-tre-qtn">608.1K QTN</span>
+                </div>
+                <div class="pool-item" data-pool="ins">
+                  <span class="pool-pct"><span class="pool-swatch pool-swatch-ins"></span>3%</span>
+                  <span class="pool-name" data-i18n="pool.ins">Insurance*</span>
+                  <span class="pool-qtn" id="pool-ins-qtn">260.6K QTN</span>
+                </div>
+              </div>
+            </div>
+            <span class="sr-only" id="erot-status-sr" role="status"></span>
+          </div>
+        </div>
+
+        <div class="zero-gas-banner">
+          <span data-i18n="econ.funding">Gas pays for services. Providers can handle billing with ACME EAB. Of the QTN burned to mint Gas, 75% leaves circulation and 25% returns to the security budget through a 30-day moving average.</span>
+          <span class="mono" data-i18n="econ.insNote">*Insurance pool balance above 5% of total supply is auto-burned (excluded from EMA recycling).</span>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>
+        <a class="brand-link" data-local href="/" aria-label="QuantumTrust Network Home" data-i18n-aria="aria.home">
+          <img src="/assets/logo-mark.svg" width="28" height="28" alt="">
+          <span class="brand-name">Quantum<span>Trust</span> Network</span>
+        </a>
+        <p>v0.5.0 · Apache-2.0</p>
+      </div>
+      <div>
+        <h2 data-i18n="foot.docs">Documentation</h2>
+        <a data-doc="user-guide" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/user-guide.md" data-i18n="foot.guide">User Guide</a>
+        <a data-doc="api-reference" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/api-reference.md" data-i18n="foot.api">API Reference</a>
+        <a data-doc="account-id-design" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/account-id-design.md" data-i18n="foot.acct">AccountId Spec</a>
+      </div>
+      <div>
+        <h2 data-i18n="foot.project">Project</h2>
+        <a href="https://github.com/quantumtrust-network/qtn" data-i18n="foot.github">GitHub</a>
+        <a data-doc="whitepaper" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/whitepaper.md" data-i18n="foot.whitepaper">Whitepaper</a>
+        <a data-doc="blueprint" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/blueprint.md" data-i18n="foot.blueprint">Blueprint</a>
+        <a data-doc="governance-and-roles" href="https://github.com/quantumtrust-network/qtn/blob/main/docs/governance-and-roles.md" data-i18n="foot.gov">Governance</a>
+      </div>
+      <div>
+        <h2 data-i18n="foot.tools">Developer tools</h2>
+        <a data-local href="/caa/" data-i18n="tool.caa">DNS CAA generator</a>
+        <a data-local href="/economics/" data-i18n="tool.econ">Node economics simulator</a>
+        <a href="https://github.com/quantumtrust-network/qtn/tree/main/brand" data-i18n="foot.brand">Brand Kit</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
