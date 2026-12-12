@@ -110,7 +110,9 @@
 python3 -B scripts/accept_threshold_light.py
 ```
 
-[启动脚本](../scripts/accept_threshold_light.py) 只构建[轻量示例](../crates/qtn-node/examples/threshold_light.rs)及其依赖。它使用单个 Cargo 任务、低调度优先级和独立临时目录，清除子进程继承的 `QTN_*` 环境变量。同一工作区只允许一个实例。编译限时 20 分钟，每项运行限时 4 分钟。约每 150 毫秒采样本次进程组的 RSS 总和，编译超过 1,050 MiB 或运行超过 768 MiB 即停止。采样可能错过瞬时峰值，不能限制整机内存。
+[启动脚本](../scripts/accept_threshold_light.py) 只构建[轻量示例](../crates/qtn-node/examples/threshold_light.rs)及其依赖。它使用单个 Cargo 任务、低调度优先级和独立临时目录，清除子进程继承的 `QTN_*` 环境变量。同一工作区只允许一个实例。编译限时 20 分钟，每项运行限时 4 分钟。
+
+脚本约每 150 毫秒采样本次进程组的 RSS 总和。开发机和自托管运行器的编译阶段超过 1,050 MiB 即停止。只有 [GitHub 托管运行器](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables)（同时满足 `GITHUB_ACTIONS=true` 和 `RUNNER_ENVIRONMENT=github-hosted`）的编译阈值为 2,048 MiB。所有环境的每项验收运行阈值均为 768 MiB。采样可能错过瞬时峰值，不能限制整机内存。
 
 | 项目 | 成功条件 |
 | --- | --- |

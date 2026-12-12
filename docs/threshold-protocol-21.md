@@ -110,7 +110,9 @@ Run this command alone from the repository root on macOS or Linux. It requires R
 python3 -B scripts/accept_threshold_light.py
 ```
 
-The [launcher](../scripts/accept_threshold_light.py) builds only the [lightweight example](../crates/qtn-node/examples/threshold_light.rs) and its dependencies. It uses one Cargo job, low scheduling priority and isolated temporary directories. It removes inherited `QTN_*` variables from the child environment and locks out concurrent runs in this workspace. The build has a 20-minute timeout and each case has four minutes. It samples total process-group RSS about every 150 ms, stopping above 1,050 MiB during compilation or 768 MiB during execution. Sampling can miss transient peaks and cannot cap system memory.
+The [launcher](../scripts/accept_threshold_light.py) builds only the [lightweight example](../crates/qtn-node/examples/threshold_light.rs) and its dependencies. It uses one Cargo job, low scheduling priority and isolated temporary directories. It removes inherited `QTN_*` variables from the child environment and locks out concurrent runs in this workspace. The build has a 20-minute timeout and each case has four minutes.
+
+The launcher samples total process-group RSS about every 150 ms. The build stops above 1,050 MiB on development machines and self-hosted runners. Only [GitHub-hosted runners](https://docs.github.com/en/actions/reference/workflows-and-actions/variables#default-environment-variables) get 2,048 MiB for compilation (`GITHUB_ACTIONS=true` and `RUNNER_ENVIRONMENT=github-hosted`). Every test case keeps the same 768 MiB limit everywhere. Sampling can miss transient peaks and cannot cap system memory.
 
 | Case | Passing criteria |
 | --- | --- |

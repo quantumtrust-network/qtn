@@ -24,6 +24,7 @@ import time
 ROOT = Path(__file__).resolve().parent.parent
 OUTPUT = ROOT / "target" / "threshold-light"
 BUILD_MIB = 1050
+GITHUB_HOSTED_BUILD_MIB = 2048
 RUN_MIB = 768
 POLL = 0.15
 CASES = ("parameters", "sign", "pair", "network", "recovery", "vetkd")
@@ -79,9 +80,18 @@ def restricted_env():
     return env
 
 
+def build_limit_mib():
+    # A cold Ubuntu build crossed the workstation cap before any test ran.
+    # Only GitHub-hosted workers get more room for rustc and the linker.
+    if os.getenv("GITHUB_ACTIONS") == "true" and os.getenv("RUNNER_ENVIRONMENT") == "github-hosted":
+        return GITHUB_HOSTED_BUILD_MIB
+    return BUILD_MIB
+
+
 def run_phase(row, cmd, timeout, limit):
     started = time.monotonic()
     row.update(status="running", limit_mib=limit, timeout_seconds=timeout)
+    print(f"[{row['name']}] starting with {limit} MiB RSS limit and {timeout}s timeout", flush=True)
     peak = 0
     with tempfile.TemporaryFile() as log, tempfile.TemporaryDirectory(prefix="qtn-light-") as tmp:
         env = restricted_env()
@@ -104,7 +114,7 @@ def run_phase(row, cmd, timeout, limit):
                         raise RuntimeError("process accounting unavailable")
                 peak = max(peak, current)
                 if peak > limit * 1024:
-                    raise RuntimeError(f"RSS exceeded {limit} MiB")
+                    raise RuntimeError(f"RSS exceeded {limit} MiB (sampled {math.ceil(peak / 1024)} MiB)")
                 time.sleep(POLL)
             if proc.returncode:
                 log.seek(max(0, log.tell() - 3200))
@@ -135,7 +145,7 @@ def build_example(row):
         "--config", "profile.dev.package.rand_chacha.opt-level=2",
     ]
     binaries = []
-    for line in run_phase(row, command, 1200, BUILD_MIB).splitlines():
+    for line in run_phase(row, command, 1200, build_limit_mib()).splitlines():
         if line.startswith("{"):
             msg = json.loads(line)
             if msg.get("reason") == "compiler-artifact" and msg["target"]["name"] == "threshold_light":
@@ -191,7 +201,6 @@ def accept():
                 row = dict(name=phase, status="running")
                 report["phases"].append(row)
                 write_report(report)
-                print(f"[{phase}] starting", flush=True)
                 if phase == "build":
                     binary = build_example(row)
                 else:
