@@ -28,7 +28,7 @@ Built on [Commonware](https://commonware.xyz) (`2026.11.0`, `simplex` BFT, `auth
 
 ## Build, Test & Quick Start
 
-Run from the workspace root (Linux or macOS):
+For [lightweight protocol 21 acceptance](../../docs/threshold-protocol-21.md#lightweight-acceptance) from the workspace root, run `python3 -B scripts/accept_threshold_light.py` alone on Linux or macOS. The launcher builds only the [disposable example](examples/threshold_light.rs) and its dependencies. Use a dedicated machine for the release suite below.
 
 ```bash
 # Run all 20 multi-host consensus, PQ-P2P, four-pillar QtnStorageEngine, fixed-frame WAL & chaos tests

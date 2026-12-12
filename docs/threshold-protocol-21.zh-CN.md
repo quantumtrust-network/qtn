@@ -102,14 +102,45 @@
 
 ## 运行与验证
 
+### 轻量验收
+
+在 macOS 或 Linux 开发机的仓库根目录单独执行以下命令。需要 Rust 工具链、Python 3、`ps`、`nice` 和本机环回 TCP。不要同时运行其他构建或压力测试。
+
 ```sh
-cargo test --release --workspace --all-targets
-cargo build --release --workspace --bins
-cargo build --release -p qtn-node --example threshold_dev_order --example offline_ceremony
+python3 -B scripts/accept_threshold_light.py
+```
+
+[启动脚本](../scripts/accept_threshold_light.py) 只构建[轻量示例](../crates/qtn-node/examples/threshold_light.rs)及其依赖。它使用单个 Cargo 任务、低调度优先级和独立临时目录，清除子进程继承的 `QTN_*` 环境变量。同一工作区只允许一个实例。编译限时 20 分钟，每项运行限时 4 分钟。约每 150 毫秒采样本次进程组的 RSS 总和，编译超过 1,050 MiB 或运行超过 768 MiB 即停止。采样可能错过瞬时峰值，不能限制整机内存。
+
+| 项目 | 成功条件 |
+| --- | --- |
+| 参数 | 仓库的格密码和 STARK 参数检查通过 |
+| 签名 | 进程内 Profile P2 3/4 无发牌方 DKG 的四份承诺一致。每次拒绝后使用新单槽包，胜出签名通过独立 FIPS 204 验签，错误上下文和消息被拒 |
+| 配对 | 生成并验证 `PairSeedDeriveAir` 证明，改动会话后验证失败 |
+| 网络 | 3 个环回子进程模拟 9 名持份者，建立 36 条双向认证连接。两个域均执行 VSS、三元组牺牲检查和带 MAC 校验的打开。核对九份签名、共同转录本与独立插值结果，拒绝篡改 |
+| 重启 | 重开临时加密金库后，WAL 拒绝重放相同记录，也拒绝新会话沿用旧序号，允许新会话配新序号 |
+| vetKD 与账本 | 参考实现从 2/3 重分享到 3/4，验证主密钥标识、密文 STARK、门槛与轮换前密文的客户端解密。独立的[订单用例](../crates/qtn-node/examples/threshold_light/ledger.rs)复用公开密文，检查 3/4 终局证书、四块重放、单机 V8 证明、重复拒绝及到期只退一次 50 Gas |
+
+脚本按阶段原子更新 `target/threshold-light/report.json`，记录源码摘要、耗时、内存采样峰值和未覆盖项目。仅当命令退出码为 0 且报告为 `status = passed` 时认可本轮轻量结果。未完成、无法监控、输入中途变化或验证失败都不能记为通过。可单独运行 `python3 -B scripts/test_accept_threshold_light.py` 测试启动脚本的保护措施。
+
+提交 PR 或推送到 `main` 时，[CI 工作流](../.github/workflows/ci.yml) 会在独立的 Ubuntu 任务中先运行脚本保护测试，再执行轻量验收。可从该次运行页面的 `threshold-light` 产物中下载 `report.json`。验收命令失败时也会上传报告。
+
+各项使用一次性测试材料，彼此独立。九方网络只处理小向量，不生成生产份额。账本模拟时钟推进，没有启动 Simplex 引擎、QMDB 或工作进程交付。报告始终保留 `full_acceptance = false`。生产签名开关、委员会门槛和验证逻辑保持不变。
+
+2026-12-12 在 arm64 开发机上实测六项通过。已有依赖缓存时全程 215 秒，编译阶段采样峰值 984 MiB，运行阶段最高 326 MiB（vetKD 与账本）。九方环回测试用时 58 秒，采样峰值 59 MiB。首次构建耗时和其他机器上的峰值可能不同。
+
+### 专用机器上的全量验证
+
+以下构建、测试和端到端场景留给高配专用机器。每次只运行一条命令，并在操作系统层面限制进程组可用内存。跨物理机器的运行仍需按上文的分布式仪式流程另行验证。
+
+```sh
+cargo test --release -j 1 --workspace --all-targets -- --test-threads=1
+cargo build --release -j 1 --workspace --bins
+cargo build --release -j 1 -p qtn-node --example threshold_dev_order --example offline_ceremony
 python3 -B scripts/verify_lattice_security.py
 python3 -B scripts/e2e_acme_client.py
 python3 -B scripts/e2e_threshold_nodes.py
-cargo test --release --workspace --lib -- --test-threads=1 --nocapture threshold::tests::bind_proofs threshold::tests::sign_and_share vetkd_air::pair::pair_seed vetkd_air::share::vetkd_share
+cargo test --release -j 1 --workspace --lib -- --test-threads=1 --nocapture threshold::tests::bind_proofs threshold::tests::sign_and_share vetkd_air::pair::pair_seed vetkd_air::share::vetkd_share
 ```
 
 ### 专用机器上的多进程验收
@@ -120,7 +151,7 @@ cargo test --release --workspace --lib -- --test-threads=1 --nocapture threshold
 cargo test --release -j 1 -p qtn-node --test threshold_workers -- --ignored --test-threads=1
 ```
 
-先停止其他测试，再单独运行密钥生成示例。它会启动 13 个进程。根密钥模式为 16 个。
+停止其他测试后，单独运行密钥生成示例。每次只选一个槽位。下例的 `vetkd` 和可替换的 `ica` 各启动 13 个进程，`root` 启动 16 个。
 
 ```sh
 ./target/release/examples/offline_ceremony --run-isolated vetkd

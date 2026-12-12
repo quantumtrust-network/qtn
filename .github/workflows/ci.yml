@@ -42,6 +42,34 @@ jobs:
       - name: Run Profile P2 MPC self-test
         run: ./target/release/qtn-signer --mpc-self-test
 
+  threshold-light:
+    name: Protocol 21 light acceptance
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: threshold-light
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Test the acceptance runner safeguards
+        run: python3 -B scripts/test_accept_threshold_light.py
+      - name: Run protocol 21 light acceptance
+        id: acceptance
+        run: python3 -B scripts/accept_threshold_light.py
+      - name: Upload the light acceptance report
+        if: ${{ !cancelled() && steps.acceptance.outcome != 'skipped' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: threshold-light
+          path: target/threshold-light/report.json
+          if-no-files-found: error
+
   windows-portable:
     name: check portable crates (windows-latest)
     runs-on: windows-latest

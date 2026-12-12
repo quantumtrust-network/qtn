@@ -39,9 +39,10 @@ Today's digital trust has two structural weak points:
 
 Requires a standard Rust toolchain (`cargo` / `rustc`).
 
+For [lightweight protocol 21 acceptance](docs/threshold-protocol-21.md#lightweight-acceptance), run `python3 -B scripts/accept_threshold_light.py` on macOS or Linux. It runs separately from the release build below. Reserve the full suite, distributed DKG and multi-host tests for dedicated machines.
+
 ```bash
-# 1. Run all release tests and build all 5 workspace binaries
-cargo test --release --workspace --all-targets
+# 1. Build all 5 workspace binaries
 cargo build --release --workspace --bins
 
 # 2. Start a persistent local development node (in Terminal 1)

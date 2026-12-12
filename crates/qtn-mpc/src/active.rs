@@ -111,7 +111,7 @@ impl Scalar for Fq6 {
     }
 }
 
-/// F_{Q_C}[u]/(u^3-2). Products are reduced individually.
+/// `F_{Q_C}[u]/(u^3-2)`. Products are reduced individually.
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct Qc3(pub [u64; 3]);
 impl Zeroize for Qc3 {

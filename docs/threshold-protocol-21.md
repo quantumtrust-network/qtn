@@ -102,14 +102,45 @@ Arithmetic sampling uses the [random-square method](https://www.daimi.au.dk/~iva
 
 ## Running and verifying
 
+### Lightweight acceptance
+
+Run this command alone from the repository root on macOS or Linux. It requires Rust, Python 3, `ps`, `nice` and loopback TCP. Avoid concurrent builds or stress tests.
+
 ```sh
-cargo test --release --workspace --all-targets
-cargo build --release --workspace --bins
-cargo build --release -p qtn-node --example threshold_dev_order --example offline_ceremony
+python3 -B scripts/accept_threshold_light.py
+```
+
+The [launcher](../scripts/accept_threshold_light.py) builds only the [lightweight example](../crates/qtn-node/examples/threshold_light.rs) and its dependencies. It uses one Cargo job, low scheduling priority and isolated temporary directories. It removes inherited `QTN_*` variables from the child environment and locks out concurrent runs in this workspace. The build has a 20-minute timeout and each case has four minutes. It samples total process-group RSS about every 150 ms, stopping above 1,050 MiB during compilation or 768 MiB during execution. Sampling can miss transient peaks and cannot cap system memory.
+
+| Case | Passing criteria |
+| --- | --- |
+| Parameters | Repository lattice and STARK parameter checks pass |
+| Signing | All four commitments match in an in-process Profile P2 3-of-4 dealerless DKG. Each rejection retires a single-slot bundle. The winner passes independent FIPS 204 verification. Wrong contexts and messages fail |
+| Pair seed | A real `PairSeedDeriveAir` proof verifies only for the expected session |
+| Network | Three loopback child processes simulate nine holders over 36 mutually authenticated links. Both fields exercise VSS, triple sacrifice and MAC-checked opening. All nine signatures, common transcripts and independent interpolation agree. Tampering fails |
+| Restart | After reopening a temporary encrypted vault, the WAL rejects both an exact replay and a new session with a spent use index, then accepts a fresh pair |
+| vetKD and ledger | Reference resharing from 2-of-3 to 3-of-4 preserves the master key ID. Check ciphertext STARK, quorum and client decryption of a pre-rotation ciphertext. A separate [order test](../crates/qtn-node/examples/threshold_light/ledger.rs) reuses that public ciphertext to check 3-of-4 finality certificates, four-block replay, standalone V8 proofs, duplicate refusal and exactly one 50 Gas refund on expiry |
+
+The launcher atomically updates `target/threshold-light/report.json` with the source digest, timings, sampled peaks and exclusions. Require exit code zero and `status = passed` for this run. Incomplete runs, missing process accounting, changed inputs or failed checks cannot pass. Run `python3 -B scripts/test_accept_threshold_light.py` separately to exercise the launcher safeguards.
+
+On pull requests and pushes to `main`, the [CI workflow](../.github/workflows/ci.yml) runs the safeguard tests followed by light acceptance in a separate Ubuntu job. Download `report.json` from the `threshold-light` artifact on the workflow run page. The job also uploads the report when the acceptance command fails.
+
+The cases use independent disposable fixtures. The nine holders process small vectors without generating production shares. Ledger time advances synthetically. Live Simplex engines, QMDB and worker-driven delivery are outside this test. The report always records `full_acceptance = false`. Production signing settings, committee thresholds and verification rules remain unchanged.
+
+All six cases passed on an arm64 development host on 2026-12-12. With cached dependencies, the run took 215 seconds. Sampled RSS peaked at 984 MiB during the build and 326 MiB during execution (vetKD and ledger). The nine-holder loopback case took 58 seconds and peaked at 59 MiB. Cold builds and other hosts can differ.
+
+### Full verification on dedicated machines
+
+Reserve the following builds, tests and end-to-end scenarios for a dedicated high-capacity host. Run one command at a time under an OS process-group memory limit. Physical multi-host testing separately requires the distributed ceremony procedure above.
+
+```sh
+cargo test --release -j 1 --workspace --all-targets -- --test-threads=1
+cargo build --release -j 1 --workspace --bins
+cargo build --release -j 1 -p qtn-node --example threshold_dev_order --example offline_ceremony
 python3 -B scripts/verify_lattice_security.py
 python3 -B scripts/e2e_acme_client.py
 python3 -B scripts/e2e_threshold_nodes.py
-cargo test --release --workspace --lib -- --test-threads=1 --nocapture threshold::tests::bind_proofs threshold::tests::sign_and_share vetkd_air::pair::pair_seed vetkd_air::share::vetkd_share
+cargo test --release -j 1 --workspace --lib -- --test-threads=1 --nocapture threshold::tests::bind_proofs threshold::tests::sign_and_share vetkd_air::pair::pair_seed vetkd_air::share::vetkd_share
 ```
 
 ### Dedicated-host process acceptance
@@ -120,7 +151,7 @@ cargo test --release --workspace --lib -- --test-threads=1 --nocapture threshold
 cargo test --release -j 1 -p qtn-node --test threshold_workers -- --ignored --test-threads=1
 ```
 
-Stop other tests before running the independent DKG example. It starts 13 processes, or 16 for the root slot.
+Stop other tests before running the independent DKG example. Select one slot per run. The `vetkd` slot below and the `ica` alternative each start 13 processes. The `root` slot starts 16.
 
 ```sh
 ./target/release/examples/offline_ceremony --run-isolated vetkd

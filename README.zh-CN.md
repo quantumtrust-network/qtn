@@ -37,11 +37,12 @@ QuantumTrust Network 是开源的后量子证书颁发与机密密钥派生区�
 
 ## 3 分钟快速体验
 
-仅需安装标准 Rust 编译环境（`cargo` / `rustc`）：
+本机节点需要标准 Rust 编译环境（`cargo` / `rustc`）。
+
+在 macOS 或 Linux 上做[协议 21 轻量验收](docs/threshold-protocol-21.zh-CN.md#轻量验收)，单独运行 `python3 -B scripts/accept_threshold_light.py` 即可。请勿与下方的发布构建同时运行。全量测试、分布式 DKG 与跨机验收留给专用机器。
 
 ```bash
-# 1. 运行全量发布模式测试，并编译全部 5 个工作区二进制程序
-cargo test --release --workspace --all-targets
+# 1. 编译全部 5 个工作区二进制程序
 cargo build --release --workspace --bins
 
 # 2. 启动持久化本机开发测试节点（终端 1）
